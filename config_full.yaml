@@ -1,0 +1,19 @@
+# config_full.yaml: the full sample. Run with `make full-universe`, then `make full`.
+# Firms come from the point-in-time universe (src/pilot/universe.py), not from a list here.
+universe:
+  # CRSP ends Dec 2024, so 2023 is the last filing year with full 12-month windows. 2018 only supplies
+  # the first cutoffs (bin_cutoffs: prior_year), so bins and tests cover 2019-2023, as in the pilot.
+  filing_years: [2018, 2019, 2020, 2021, 2022, 2023]
+  size: 500                                      # largest companies by market cap at the prior December month-end
+data_dir: data/full          # git-ignored; keeps the 19-firm pilot's files untouched
+outputs_dir: outputs/full
+filed_through: "2023-12-31"
+fiscal_years: [2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023]
+sections: [risk_factors, mdna]
+bin_measure: cosine
+bin_basis: firm_relative
+relative_min_history: 2
+bin_cutoffs: prior_year      # cutoffs from the previous filing year, so no filing is ranked against later ones
+return_window_months: 12
+unverified_exit_return: 0.0  # % return assumed where CRSP stops with no delisting record; vary this as a check
+benchmark_ticker: SPY

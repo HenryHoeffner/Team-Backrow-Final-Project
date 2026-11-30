@@ -62,6 +62,35 @@ def assign_bins(sim: pd.DataFrame, measure: str = "cosine_sim",
     return out.sort_values(["ticker", "fy"]).reset_index(drop=True), ties
 
 
+def assign_bins_prior_year(sim: pd.DataFrame, measure: str, year: pd.Series,
+                           descending: bool = False) -> pd.DataFrame:
+    """Bin each filing with the quintile cutoffs of the previous filing year's scores, so a filing's
+    bin never depends on filings made after it (with mixed fiscal year ends, ranking within a fiscal
+    year would). The first filing year has no cutoffs and no bins, and bins need not be equal-sized.
+    Rows where `measure` is NaN get no bin."""
+    out = sim.copy()
+    key = sim[measure] if descending else -sim[measure]  # higher = more changed
+    bins = pd.Series(pd.NA, index=sim.index, dtype="Int64")
+    for y in sorted(year.unique()):
+        ref = key[(year == y - 1) & key.notna()]
+        now = key[(year == y) & key.notna()]
+        if len(ref) < N_BINS or now.empty:
+            continue
+        cuts = ref.quantile([i / N_BINS for i in range(1, N_BINS)])
+        bins[now.index] = 1 + sum((now <= c).astype(int) for c in cuts)
+    out["bin"] = bins
+    out["rank"] = pd.array([pd.NA] * len(out), dtype="Int64")
+    return out
+
+
+def _member(cfg: Config, sim: pd.DataFrame, year: pd.Series) -> pd.Series:
+    """True where the firm is in the universe in the filing's year. A firm's earlier filings still
+    feed its own history; they are just not ranked."""
+    firms = {f.ticker: f for f in cfg.firms}
+    return pd.Series([t in firms and firms[t].is_member(int(y)) for t, y in zip(sim["ticker"], year)],
+                     index=sim.index, dtype=bool)
+
+
 def run_bins(cfg: Config) -> pd.DataFrame:
     from pilot.cli import CheckFailed
 
@@ -71,9 +100,18 @@ def run_bins(cfg: Config) -> pd.DataFrame:
         "rank", "bin", "bin_raw", "bin_relative", "change", "prior_median_change", "rel_change"}])
     measure = f"{cfg.bin_measure}_sim"
 
-    raw, ties_raw = assign_bins(sim, measure)
+    def binned_on(table: pd.DataFrame, col: str, descending: bool) -> tuple[pd.DataFrame, list[dict]]:
+        year = pd.to_datetime(table["filing_date"]).dt.year
+        table = table.assign(_score=table[col].where(_member(cfg, table, year)))
+        if cfg.bin_cutoffs == "prior_year":
+            got, ties = assign_bins_prior_year(table, "_score", year, descending), []
+        else:
+            got, ties = assign_bins(table, "_score", descending)
+        return got.drop(columns="_score"), ties
+
+    raw, ties_raw = binned_on(sim, measure, False)
     rel = firm_relative_change(sim, measure, cfg.relative_min_history)
-    rel, ties_rel = assign_bins(rel, "rel_change", descending=True)
+    rel, ties_rel = binned_on(rel, "rel_change", True)
     rel = rel.merge(raw[["ticker", "fy", "bin"]].rename(columns={"bin": "bin_raw"}), on=["ticker", "fy"])
     rel = rel.rename(columns={"bin": "bin_relative"}).drop(columns="rank")
     rel["bin"] = rel["bin_relative"] if cfg.bin_basis == "firm_relative" else rel["bin_raw"]
@@ -82,6 +120,22 @@ def run_bins(cfg: Config) -> pd.DataFrame:
 
     # ---- check
     with_bins = binned[binned["bin"].notna()]
+    if cfg.bin_cutoffs == "prior_year":
+        # Bins are set per filing year and unequal in size, so the ceil(5*rank/n) check doesn't apply;
+        # each filing year after the first must use all five bins.
+        by = pd.to_datetime(with_bins["filing_date"]).dt.year
+        counts = with_bins.groupby(by)["bin"].value_counts().unstack(fill_value=0).sort_index(axis=1)
+        short = [int(y) for y, r in counts.iterrows() if (r > 0).sum() < N_BINS]
+        write_report(cfg, "bins", {
+            "measure": measure, "basis": cfg.bin_basis, "min_history": cfg.relative_min_history,
+            "cutoffs": cfg.bin_cutoffs, "ties": [], "years_without_full_bins": {}, "filing_years_missing_a_bin": short,
+            "bin_counts_by_filing_year": {int(y): {int(b): int(n) for b, n in r.items()} for y, r in counts.iterrows()},
+            "years_without_bins": [], "q1_counts": None, "q1_counts_raw": None})
+        print("\n[T4 check] bins from the previous filing year's cutoffs; firms per bin by filing year:")
+        print(counts.to_string())
+        if with_bins.empty or short:
+            raise CheckFailed(f"no bins, or filing years that don't use all five: {short}")
+        return binned
     per_year = with_bins.groupby("fy")["bin"].apply(lambda b: sorted(int(x) for x in b)).to_dict()
     # With n firms in a year the bins must be exactly ceil(5 * rank / n) for rank 1..n
     # (one firm per bin when n = 5, four per bin when n = 20).
@@ -93,7 +147,7 @@ def run_bins(cfg: Config) -> pd.DataFrame:
     q1_counts_raw = binned[binned["bin_raw"] == 1]["ticker"].value_counts().to_dict()
     write_report(cfg, "bins", {
         "measure": measure, "basis": cfg.bin_basis, "min_history": cfg.relative_min_history,
-        "ties": ties, "bins_per_year": per_year, "years_without_full_bins": bad,
+        "cutoffs": cfg.bin_cutoffs, "ties": ties, "bins_per_year": per_year, "years_without_full_bins": bad,
         "years_without_bins": no_bin_years, "q1_counts": q1_counts, "q1_counts_raw": q1_counts_raw,
     })
     label = ("change vs the firm's own earlier years" if cfg.bin_basis == "firm_relative"

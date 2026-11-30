@@ -28,4 +28,5 @@ Three things broke:
 - **Built:** the full pipeline (T1–T8) on 19 firms over FY2015–2025, plus the Streamlit dashboard and 43 passing tests.
 - **Headline:** least-changed (B5) minus most-changed (B1) is +10.8 pp of 12-month excess return (CRSP), p = 0.62 on the yearly basket test (A3). That's in the predicted direction but not significant.
 - **Audits:** self-audit in `audits/01_self_audit.md`. Instructor audit received Nov 14; fixes are in progress. See `audits/03_audit_response.md`.
+- **Full sample (Nov 30):** run on 592 firms and 2,282 10-Ks filed 2019–2023. B5 − B1 = +0.18 pp (p = 0.91), so no sign of the effect; see `specs_tried.md` section 5. Still missing: CRSP delisting returns for 44 of the 48 firms that left (`README_DATA.md`).
 - **Next:** fix the instructor audit findings (A1: required files; A2: point-in-time universe instead of today's survivors; A3: year-level B5 − B1 test; A4: commit the small intermediate files so T4–T7 rerun without SEC downloads), then the v1 full sample.

@@ -18,6 +18,28 @@ Both files go in `data/`, which git ignores, so they are never committed. Each t
 | `crsp_monthly_nyse_amex_nasdaq_2000plus.parquet` | The stock-month panel |
 | `crsp_monthly_market.csv` | CRSP index returns and market totals by month, 2000 on (300 months) |
 
+### Two more files for the full sample (`config_full.yaml`)
+
+Both go in `data/`, are git-ignored, and are never committed.
+
+| File | Columns | Needed for |
+|---|---|---|
+| `cik_link.csv` | `permno, cik`, optional `link_start, link_end` | Finding each firm's 10-Ks on EDGAR. Built from public SEC data by `make full-universe`; a WRDS link in the same format also works (the step won't overwrite it). Must be a historical link: a list of today's companies drops every firm that has left |
+| `crsp_delist.csv` | `permno, dlstdt, dlstcd, dlret` | Delisting returns the parquet lost. Without it, firms that leave are assumed to earn `unverified_exit_return` (0%), which understates losses of failed firms |
+
+Queries to start from on WRDS (not tested from this repo; check the table names your subscription has):
+
+```sql
+-- crsp_delist.csv
+select permno, dlstdt, dlstcd, dlret from crsp.msedelist where dlstdt >= '2000-01-01';
+
+-- cik_link.csv. comp.company.cik is each company's latest CIK; a company that changed CIK
+-- (e.g. Google to Alphabet) needs its earlier one added by hand.
+select l.lpermno as permno, c.cik, l.linkdt as link_start, l.linkenddt as link_end
+from crsp.ccmxpf_lnkhist l join comp.company c using (gvkey)
+where l.linktype in ('LU', 'LC') and l.linkprim in ('P', 'C') and c.cik is not null;
+```
+
 ## Columns that were added or changed
 
 | Column | Meaning |
@@ -27,7 +49,7 @@ Both files go in `data/`, which git ignores, so they are never committed. Each t
 | `mktcap` | `prc * shrout`, in thousands of dollars |
 | `dlret_filled` | Delisting return after the Shumway rule (below) |
 | `dlret_shumway` | True when `dlret_filled` was imputed (3,541 rows) |
-| `ret_adj` | **Return including delistings.** Use this for returns. |
+| `ret_adj` | **Return including delistings where the file has them** (see the known problem below). Use this for returns. |
 
 ## Shumway (1997) delisting rule
 
@@ -37,6 +59,8 @@ CRSP `ret` does not include delisting returns. For each delisting month:
 - If `dlret` is missing and the code is anything else (mergers, exchanges, liquidations), use 0%. Code 100 (still trading at the end of the file) is also treated as 0%.
 
 Then `ret_adj = (1 + ret) * (1 + dlret_filled) - 1`. If `ret` is missing in the delisting month, `ret_adj = dlret_filled`. Months without a delisting have `ret_adj = ret`. The original `ret`, `retx`, `dlret` and `dlretx` are kept unchanged. 6,298 rows have a missing `ret_adj`, mostly the first month of a listing.
+
+**Known problem: most delisting returns are missing from the parquet.** CRSP usually has no price in the delisting month, and rows with a missing price were dropped, taking the delisting return with them. Of 9,243 PERMNOs whose rows end before December 2024, 989 (11%) have a delisting code on their last row. Among the 500 largest companies each year, Silicon Valley Bank ends in February 2023 at $288 with no delisting return. So `ret_adj` does **not** include delistings for most firms that leave. The 19 pilot firms all trade through December 2024 and are unaffected. For the full sample, add `crsp_delist.csv` (below).
 
 The -30% figure comes from Shumway's NYSE/AMEX evidence. Shumway and Warther (1999) argue for a larger loss, about -55%, for NASDAQ performance delistings. Check that the results hold under that alternative before relying on the NASDAQ rows.
 

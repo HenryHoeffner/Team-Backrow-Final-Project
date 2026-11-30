@@ -49,7 +49,9 @@ def firm_years(cfg: Config) -> pd.DataFrame:
 
 
 def snapshot_dir(cfg: Config) -> Path:
-    return cfg.paths.root / SNAPSHOT_DIR
+    """app_data/ (the live site) for the pilot. The full sample's goes to outputs/full/app_data, which
+    git ignores: publishing it is a decision (it holds firm-level CRSP returns), not a side effect."""
+    return (cfg.paths.outputs if cfg.point_in_time else cfg.paths.root) / SNAPSHOT_DIR
 
 
 def write_snapshot(cfg: Config) -> Path:
@@ -71,7 +73,8 @@ def write_snapshot(cfg: Config) -> Path:
             "latest_window_end": str(df["window_end"].max().date())}
     (out / "snapshot.json").write_text(json.dumps(meta, indent=2) + "\n")
     print(f"[snapshot] wrote {out.name}/: {meta['rows']} filings, {meta['firms']} firms, "
-          f"prices through {meta['latest_window_end']}. Commit {out.name}/ to update the website.")
+          f"prices through {meta['latest_window_end']}."
+          + ("" if cfg.point_in_time else f" Commit {out.name}/ to update the website."))
     return out
 
 
@@ -122,4 +125,5 @@ def baskets(df: pd.DataFrame, bin_col: str) -> pd.DataFrame:
 
 
 if __name__ == "__main__":
-    write_snapshot(load_config())
+    import sys
+    write_snapshot(load_config(sys.argv[1] if len(sys.argv) > 1 else None))

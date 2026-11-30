@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import pandas as pd
 import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -19,15 +20,51 @@ class Firm:
     name: str
     sector: str
     aliases: tuple[str, ...] = ()  # former names that appear in older filing headers
+    other_ciks: tuple[str, ...] = ()  # earlier CIKs of the same company (full sample)
+    # (filing year, PERMNO) for each year the firm is in the point-in-time universe (full sample).
+    # Empty = always a member, price series found by ticker (the 19-firm pilot).
+    permno_by_year: tuple[tuple[int, int], ...] = ()
+
+    @property
+    def ciks(self) -> tuple[str, ...]:
+        return (self.cik, *self.other_ciks)
+
+    def is_member(self, filing_year: int) -> bool:
+        return not self.permno_by_year or filing_year in dict(self.permno_by_year)
+
+    def price_series(self, filing_year: int) -> str:
+        """Name of the price column for a filing: the year's PERMNO, or the ticker in the pilot."""
+        return str(dict(self.permno_by_year)[filing_year]) if self.permno_by_year else self.ticker
 
 
 @dataclass(frozen=True)
 class Paths:
     root: Path
+    data_dir: str = "data"        # the full sample uses its own folders so it never
+    outputs_dir: str = "outputs"  # overwrites the 19-firm pilot's files
 
     @property
     def data(self) -> Path:
+        return self.root / self.data_dir
+
+    @property
+    def shared(self) -> Path:
+        """Inputs every run uses (CRSP files, the CIK link), wherever its own data goes."""
         return self.root / "data"
+
+    @property
+    def universe(self) -> Path:
+        return self.data / "universe.csv"
+
+    @property
+    def cik_link(self) -> Path:
+        """PERMNO -> SEC CIK (git-ignored); see src/pilot/universe.py."""
+        return self.shared / "cik_link.csv"
+
+    @property
+    def crsp_delist(self) -> Path:
+        """Optional CRSP delisting returns (git-ignored): permno, dlstdt, dlstcd, dlret."""
+        return self.shared / "crsp_delist.csv"
 
     @property
     def raw(self) -> Path:
@@ -64,12 +101,12 @@ class Paths:
     @property
     def crsp_stocks(self) -> Path:
         """CRSP monthly stock file (git-ignored; each teammate supplies their own copy)."""
-        return self.data / "crsp_monthly_nyse_amex_nasdaq_2000plus.parquet"
+        return self.shared / "crsp_monthly_nyse_amex_nasdaq_2000plus.parquet"
 
     @property
     def crsp_market(self) -> Path:
         """CRSP monthly index returns (git-ignored); `sprtrn` is the S&P 500 return."""
-        return self.data / "crsp_monthly_market.csv"
+        return self.shared / "crsp_monthly_market.csv"
 
     @property
     def prices_source(self) -> Path:
@@ -82,7 +119,7 @@ class Paths:
 
     @property
     def outputs(self) -> Path:
-        return self.root / "outputs"
+        return self.root / self.outputs_dir
 
     @property
     def figures(self) -> Path:
@@ -107,23 +144,55 @@ class Config:
     sections: list[str] = field(default_factory=lambda: ["risk_factors", "mdna"])
     bin_basis: str = "firm_relative"   # or "raw"
     relative_min_history: int = 2      # earlier scored years needed before a firm-relative score
+    bin_cutoffs: str = "within_year"   # or "prior_year": cutoffs from the previous filing year's scores
+    universe_years: list[int] = field(default_factory=list)  # filing years; empty = the firms listed in the config
+    universe_size: int = 500
+    filed_through: str | None = None   # ignore filings after this date (YYYY-MM-DD)
+    unverified_exit_return: float = 0.0  # % return assumed when CRSP stops with no delisting record
     paths: Paths = field(default_factory=lambda: Paths(PROJECT_ROOT))
 
     @property
     def tickers(self) -> list[str]:
         return [f.ticker for f in self.firms]
 
+    @property
+    def point_in_time(self) -> bool:
+        """True for the full sample: the firms come from universe.csv, not from the config file."""
+        return bool(self.universe_years)
+
+    @property
+    def filed_after(self) -> str:
+        """First filing date to look for. Pilot firms all have December year ends, so FY N is filed in
+        N+1. Full-sample year ends vary: the earliest FY N 10-K (June year end) is filed after July 1."""
+        y = self.fiscal_years[0]
+        return f"{y}-07-01" if self.point_in_time else f"{y + 1}-01-01"
+
     def firm_by_cik(self, cik: str) -> Firm | None:
         key = str(cik).lstrip("0")
         for f in self.firms:
-            if f.cik.lstrip("0") == key:
+            if any(c.lstrip("0") == key for c in f.ciks):
                 return f
         return None
 
 
+def _universe_firms(path: Path) -> list[Firm]:
+    """Firms with a CIK from universe.csv; [] until the universe step has been run."""
+    if not path.exists():
+        return []
+    u = pd.read_csv(path, dtype={"cik": str, "other_ciks": str, "ticker": str}, keep_default_na=False)
+    firms = []
+    for ticker, g in u[u["cik"] != ""].groupby("ticker", sort=True):
+        r = g.iloc[0]
+        firms.append(Firm(ticker=ticker, cik=r["cik"], name=r["name"], sector=r["sector"],
+                          other_ciks=tuple(c for c in r["other_ciks"].split(";") if c),
+                          permno_by_year=tuple(sorted((int(y), int(n)) for y, n in
+                                                      zip(g["filing_year"], g["permno"])))))
+    return firms
+
+
 def load_config(path: Path | None = None, root: Path | None = None) -> Config:
     root = Path(root or os.environ.get("PILOT_ROOT", PROJECT_ROOT))
-    path = Path(path or root / "config.yaml")
+    path = Path(path or os.environ.get("PILOT_CONFIG") or root / "config.yaml")
     raw = yaml.safe_load(path.read_text())
     measure = raw.get("bin_measure", "cosine")
     if measure not in {"cosine", "jaccard"}:
@@ -138,17 +207,36 @@ def load_config(path: Path | None = None, root: Path | None = None) -> Config:
     min_hist = int(raw.get("relative_min_history", 2))
     if min_hist < 1:
         raise ValueError("relative_min_history must be at least 1")
+    cutoffs = str(raw.get("bin_cutoffs", "within_year"))
+    if cutoffs not in {"within_year", "prior_year"}:
+        raise ValueError(f"bin_cutoffs must be within_year or prior_year, got {cutoffs!r}")
+    uni = raw.get("universe") or {}
+    paths = Paths(root, str(raw.get("data_dir", "data")), str(raw.get("outputs_dir", "outputs")))
+    if uni and paths.data_dir == "data":
+        raise ValueError("a full-sample config must set its own data_dir, so it can't overwrite the pilot's files")
+    if uni:
+        firms = _universe_firms(paths.universe)
+    else:
+        firms = [Firm(**{k: (tuple(str(a) for a in v) if k == "aliases" else str(v)) for k, v in f.items()})
+                 for f in raw["firms"]]
+    through = raw.get("filed_through")
+    if uni and not through:
+        raise ValueError("a full-sample config must set filed_through")
     return Config(
+        bin_cutoffs=cutoffs,
+        universe_years=sorted(int(y) for y in uni.get("filing_years", [])),
+        universe_size=int(uni.get("size", 500)),
+        filed_through=str(through) if through else None,
+        unverified_exit_return=float(raw.get("unverified_exit_return", 0.0)),
         bin_basis=basis,
         relative_min_history=min_hist,
-        firms=[Firm(**{k: (tuple(str(a) for a in v) if k == "aliases" else str(v)) for k, v in f.items()})
-               for f in raw["firms"]],
+        firms=firms,
         fiscal_years=sorted(int(y) for y in raw["fiscal_years"]),
         bin_measure=measure,
         return_window_months=int(raw.get("return_window_months", 12)),
         benchmark_ticker=str(raw.get("benchmark_ticker", "SPY")),
         sections=sections,
-        paths=Paths(root),
+        paths=paths,
     )
 
 
