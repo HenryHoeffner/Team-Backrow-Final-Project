@@ -4,7 +4,7 @@
 
 Writes app_data/full_results.json and app_data/full_bins.csv, which are committed. CRSP is licensed and
 this repo is public, so no firm-level return is written: the JSON holds bin and basket averages, test
-statistics and counts, and the CSV holds only what comes from the SEC text (scores and bins).
+statistics and counts, and the CSV holds only what comes from the SEC filings (names, scores and bins).
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import sys
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 from pilot.config import Config, load_config, read_report
 from pilot.t4_bins import _member, assign_bins, assign_bins_prior_year, firm_relative_change
@@ -82,6 +83,21 @@ def robustness(cfg: Config, sim: pd.DataFrame, ret: pd.DataFrame) -> list[dict]:
     return rows
 
 
+def by_bin_yearly(full: pd.DataFrame, bin_col: str, value: str = "excess_return_pct") -> list[dict]:
+    """Each bin's average over filing years, every year counting once, with a 95% t interval on those
+    yearly averages. B5 minus B1 here equals the test. (Pooling filings instead would weight years by
+    how many firms land in a bin, and with prior-year cutoffs that varies a lot.)"""
+    d = full.assign(year=pd.to_datetime(full["filing_date"]).dt.year)
+    g = d.groupby(["year", bin_col])[value].agg(["mean", "size"]).unstack()
+    out = []
+    for b in range(1, 6):
+        v = g["mean"][b].to_numpy(float)
+        half = stats.t.ppf(0.975, len(v) - 1) * v.std(ddof=1) / np.sqrt(len(v))
+        out.append({"bin": b, "mean": v.mean(), "ci_low": v.mean() - half, "ci_high": v.mean() + half,
+                    "n": int(g["size"][b].sum()), "lowest_year": v.min(), "highest_year": v.max()})
+    return out
+
+
 def build(cfg: Config) -> dict:
     sim, ret = pd.read_parquet(cfg.paths.similarity), pd.read_parquet(cfg.paths.returns)
     df = ret.merge(sim[["ticker", "fy", "bin", "bin_raw"]], on=["ticker", "fy"], validate="one_to_one")
@@ -99,13 +115,36 @@ def build(cfg: Config) -> dict:
         "match_rate_left": link.get("match_rate_left_crsp"), "match_rate_stayed": link.get("match_rate_still_trading"),
         "section_rate": clean.get("all_sections_found_rate"), "sections_by_rule": clean.get("sections_by_rule"),
         "exits": len(rep.get("exits", [])), "exits_unverified": rep.get("exits_unverified"),
-        "by_basis": {col: {"by_bin": bin_summary(full, b).to_dict("records"), "test": basket_spread_test(full, b)}
+        "by_basis": {col: {"by_bin": bin_summary(full, b).to_dict("records"), "by_bin_yearly": by_bin_yearly(full, b),
+                           "test": basket_spread_test(full, b)}
                      for col, b in (("bin_relative", "bin"), ("bin_raw", "bin_raw"))},
         "baskets": [{"bin": int(r.bin), "year": int(r.year), "n": int(r.n), "window_end": str(r.window_end.date()),
                      "ahead_pct": (r.relative - 1) * 100} for r in baskets.itertuples()],
         "robustness": robustness(cfg, sim, ret),
         "latest_window_end": str(full["window_end"].max().date()),
     }
+
+
+def filing_table(cfg: Config) -> pd.DataFrame:
+    """One row per filing with a firm-relative score: what comes from the SEC filings, and no returns.
+    `bin` is blank in years the firm wasn't in the universe. Company names are the SEC's, not CRSP's."""
+    from pilot.t1_download import HEADER_BYTES, load_manifest, parse_sec_header
+
+    sim, man = pd.read_parquet(cfg.paths.similarity), load_manifest(cfg)
+    man["name"] = [parse_sec_header((cfg.paths.root / x).open(encoding="utf-8", errors="replace").read(HEADER_BYTES))
+                   ["company_name"] for x in man["path"]]
+    man["filer_cik"] = man["path"].str.extract(r"/raw/(\d+)/", expand=False)
+    latest = man.sort_values("fy").groupby("ticker")["name"].last()
+    t = sim[sim["bin"].notna() | sim["rel_change"].notna()].merge(
+        man[["ticker", "fy", "accession", "filer_cik"]], on=["ticker", "fy"], validate="one_to_one")
+    t["name"] = t["ticker"].map(latest)
+    t["filing_date"] = pd.to_datetime(t["filing_date"]).dt.date
+    cols = ["ticker", "name", "cik", "filer_cik", "accession", "fy", "filing_date", "cosine_sim", "jaccard_sim",
+            "n_words", "n_words_prev", "rel_change", "bin", "bin_raw"]
+    out = t[cols].sort_values(["ticker", "fy"]).reset_index(drop=True)
+    for c in ("cosine_sim", "jaccard_sim", "rel_change"):
+        out[c] = out[c].round(6)
+    return out
 
 
 def main() -> None:
@@ -117,9 +156,7 @@ def main() -> None:
     out.mkdir(exist_ok=True)
     clean = json.loads(json.dumps(res, default=lambda o: o.item() if isinstance(o, np.generic) else str(o)))
     (out / "full_results.json").write_text(json.dumps(clean, indent=1) + "\n")
-    sim = pd.read_parquet(cfg.paths.similarity)
-    cols = ["ticker", "cik", "fy", "filing_date", "cosine_sim", "jaccard_sim", "rel_change", "bin", "bin_raw"]
-    sim.loc[sim["bin"].notna(), cols].sort_values(["ticker", "fy"]).to_csv(out / "full_bins.csv", index=False)
+    filing_table(cfg).to_csv(out / "full_bins.csv", index=False)
     print(f"[full] {res['firms']} firms, {res['filings']} filings with bins, {res['full_windows']} full windows")
     for r in res["robustness"]:
         print(f"  {r['label']:<66} {r['diff']:+6.2f} pp  [{r['ci_low']:+.1f}, {r['ci_high']:+.1f}]  p={r['p']:.2f}  "
