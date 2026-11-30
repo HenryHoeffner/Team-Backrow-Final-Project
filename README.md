@@ -1,4 +1,6 @@
-# Lazy Prices Pilot: 20 Firms
+# Lazy Prices: 19-firm pilot and full sample
+
+**Full-sample result (Nov 30, 2026):** 592 firms, 2,282 10-Ks filed 2019–2023. B5 − B1 = +0.18 pp a year, 95% CI −4.1 to +4.5, p = 0.91: no sign of the effect. Rules and every specification are in [`specs_tried.md`](specs_tried.md) sections 4–5. Reproduce with `make full-universe` and `make full` (about 2 hours, about 25 GB of downloads that `make full-tidy` deletes afterward). The rest of this README describes the pilot.
 
 **Dashboard:** https://team-backrow-final-project-ghs5gtuwudvjks7fkjquxn.streamlit.app/  
 **Dashboard code:** [`app.py`](app.py) in this repo (Streamlit; reads the committed results in [`app_data/`](app_data/)). Run it locally with `make app`.
@@ -68,7 +70,7 @@ Every return in every graphic is the **excess return**: the firm's 12-month retu
 
 **4. All firms combined**: `all_firms_combined.png`, 8 x 4.5 in. Each filing year, the firms are split into five equal-weighted baskets by bin. Each firm is held for its own 12-month window, and the S&P 500 is measured over the same windows. Basket and S&P 500 are compounded separately year by year, and the line shows how far the basket is ahead of (or behind) the S&P 500. B1 and B5 are drawn bold, B2–B4 thin; every line has a direct label at its end. Full windows only. Yearly basket returns go to `data/bin_baskets.csv`.
 
-Each firm has eleven 10-Ks (FY2015–FY2025): FY2015 is the comparison base, and FY2016–FY2017 build the firm's history for the firm-relative score, so each firm graph has eight bars (FY2018–FY2025).
+Each firm has eleven 10-Ks (FY2015–FY2025): FY2015 is the comparison base, and FY2016–FY2017 build the firm's history for the firm-relative score, so each firm graph has six bars (FY2018–FY2023; CRSP prices end in December 2024, so later filings have no return yet).
 
 ## Scope and decisions
 
@@ -152,16 +154,16 @@ Do the tasks in order. After each task, run its check. Do not start the next tas
 *Check:* `make test` runs; `python -m pilot --help` works.
 
 **T1. Download.** Use `sec-edgar-downloader`. Read the installed version's `get()` signature before calling it, since argument names changed across versions. Use the CIK as the identifier, fetch `10-K` filings filed after `2021-01-01` with `download_details=True`, and throttle to well under 10 requests per second with retries. Skip anything already on disk. Do not assume the folder layout; discover it. Parse the SEC header in each `full-submission.txt` for company name, submission type, period of report and filing date. Write `data/filings_manifest.csv` with columns `ticker, cik, accession, form, period_of_report, filing_date, fy, path`. Keep periods ending 2020–2025 only.
-*Check:* up to 220 rows, 11 per firm, all `form = 10-K`; each header company name matches `config.yaml`. Missing FY2025 filings (filed in early 2026) are reported. If any firm lacks FY2025, drop FY2025 for every firm and say so.
+*Check:* up to 209 rows, 11 per firm, all `form = 10-K`; each header company name matches `config.yaml`. Missing FY2025 filings (filed in early 2026) are reported. If any firm lacks FY2025, drop FY2025 for every firm and say so.
 
 **T2. Clean.** From each filing, take only the document of type `10-K`, not the exhibits or graphics that sit in the same file. For inline-XBRL HTML, remove the hidden `ix:header` block and other hidden elements before extracting text. Remove tables that are more than 15% numeric (the original paper's rule), strip tags, lowercase, normalize whitespace. Write `data/clean/{cik}_{fy}.txt` and log word counts. Then cut out Item 1A and Item 7 (see **Sections**) to `data/sections/{cik}_{fy}_{risk_factors|mdna}.txt`.
 *Check:* every filing has a clean file; flag any word count above 3 times or below one third of that firm's median; open three random clean files and confirm they read as normal prose with no leftover markup.
 
 **T3. Score.** For each firm and FY from 2016, compare the Item 1A + Item 7 text to FY-1. Write `data/similarity.parquet` with columns `ticker, cik, fy, prev_fy, filing_date, cosine_sim, jaccard_sim, n_words, n_words_prev`, plus `cosine_<section>` and `n_words_<section>` for each section.
-*Check:* 200 rows; scores between 0 and 1; a filing compared with itself scores 1 (unit test). Print the three lowest-similarity rows for manual review.
+*Check:* 190 rows; scores between 0 and 1; a filing compared with itself scores 1 (unit test). Print the three lowest-similarity rows for manual review.
 
 **T4. Bin.** Add `change`, `prior_median_change`, `rel_change`, `bin_relative`, `bin_raw` and `bin` to the table using the definitions above. Print each firm's B1 count under both bases.
-*Check:* each binned fiscal year's bins are exactly `ceil(5 * rank / n)` for its `n` firms (four firms per bin with 20), so B1–B5 are all used.
+*Check:* each binned fiscal year's bins are exactly `ceil(5 * rank / n)` for its `n` firms (three firms in B1 and four in each other bin with 19), so B1–B5 are all used.
 
 **T5. Returns.** Build monthly total-return indexes for the 19 tickers and the S&P 500 benchmark from the CRSP files in `data/` (compounded `ret_adj`; benchmark `sprtrn + (vwretd - vwretx)`), and write them to `data/prices_monthly.csv` with columns `date, ticker, adj_close`. If the CRSP files are absent, use that cached CSV and say so. Compute the return window for every scored filing. Write `data/returns.parquet` with `ticker, fy, filing_date, window_start, window_end, firm_return_pct, spy_return_pct, excess_return_pct, partial`.
 *Check:* the window start is on or after the filing date in every row; the partial flag is true only where the end month is past the latest price.
@@ -169,7 +171,7 @@ Do the tasks in order. After each task, run its check. Do not start the next tas
 **T6. Plot.** Draw the graphs exactly as specified above with `matplotlib`. Save one PNG per firm plus `pooled_by_bin.png`, `all_firms_heatmap.png` and `all_firms_combined.png` in `outputs/figures/`, and print the pooled bin means and B5 − B1.
 *Check:* one file per firm plus the pooled, heatmap and combined files exist; a unit test confirms the bin-to-color mapping; open each image and confirm the legend, labels, partial-window marker and footnote are present and nothing overlaps.
 
-**T7. Wrap up.** Write `outputs/coverage.txt`: filings found out of 220, scores out of 200, sections taken from exhibits, price coverage, partial windows, and any ties. Make `make all` run T1 to T6 from scratch.
+**T7. Wrap up.** Write `outputs/coverage.txt`: filings found out of 209, scores out of 190, sections taken from exhibits, price coverage, partial windows, and any ties. Make `make all` run T1 to T6 from scratch.
 *Check:* `make all` completes on a clean clone and `make test` passes.
 
 **Definition of done:** 22 PNGs (19 firms, pooled, heatmap, combined) match the specification, every check above passes, and `outputs/coverage.txt` lists every gap.
@@ -266,17 +268,17 @@ The first three are the threats named in the proposal (`PROPOSAL.md`, §4), with
 
 - **The benchmark assumes every firm has a beta of 1.** All 19 firms are in the S&P 500, and excess return subtracts the index's return, so low-beta firms such as Coca-Cola look weak in strong years without anything going wrong. If steady, low-beta firms tend to land in B5 and volatile firms in B1, the spread partly measures beta. *Check (planned):* estimate each firm's beta from the 36 months before each filing and rerun the bin comparison on beta-adjusted returns.
 - **The 2020 Regulation S-K amendments.** The SEC's 2020 rules made most firms rewrite their Item 1A risk factors. Ranking within each year cancels the shared part of that shock, but the 2020 rewrite then sits in every firm's baseline (`prior_median_change`) from FY2021 on.
-- **Small denominators in relative change.** `rel_change` divides this year's change by the firm's usual change. For a firm whose 10-K barely changes, both are close to zero, so a few edited sentences can produce a large ratio and put the firm in B1. *Check:* compare against bins on raw similarity, which has no denominator (done: B5 − B1 is +5.4 pp on raw bins vs +6.7 pp firm-relative over the same years, `specs_tried.md`); setting a minimum on the usual change is planned.
+- **Small denominators in relative change.** `rel_change` divides this year's change by the firm's usual change. For a firm whose 10-K barely changes, both are close to zero, so a few edited sentences can produce a large ratio and put the firm in B1. *Check:* compare against bins on raw similarity, which has no denominator (done: B5 − B1 is +8.1 pp on raw bins vs +10.8 pp firm-relative over the same years, `specs_tried.md`); setting a minimum on the usual change is planned.
 
 ### Sample and selection
 
-- **Survivorship.** The 19 firms were chosen in 2026, and each had to file an original 10-K for every year FY2015–FY2025. So the sample has no firms that failed, were acquired or were delisted, which are the cases where large 10-K rewrites (restructuring, distress) are most likely to come before bad returns. That probably makes B1 look better than it would in a full sample and shrinks the spread. CRSP returns now include delisting returns (Shumway rule), but the sample still has none to include. *Planned fix:* a point-in-time universe (e.g. index members as of each filing date) that keeps firms which later delist.
-- **Small, hand-picked sample.** 200 scored filings (160 binned) from 20 large, stable firms chosen for clean data. The graphs illustrate the method and prove the pipeline; they are not evidence about the effect, and they say nothing about the typical company. Each firm graph has eight points; FY2016–FY2017 only build each firm's history.
+- **Survivorship.** The 19 firms were chosen in 2026, and each had to file an original 10-K for every year FY2015–FY2025. So the sample has no firms that failed, were acquired or were delisted, which are the cases where large 10-K rewrites (restructuring, distress) are most likely to come before bad returns. That probably makes B1 look better than it would in a full sample and shrinks the spread. None of the 19 firms delists, so the gap in CRSP delisting returns described below doesn't affect them. *Fixed in the full sample:* a point-in-time universe that keeps firms which later leave (`config_full.yaml`, `src/pilot/universe.py`).
+- **Small, hand-picked sample.** 190 scored filings (114 binned and with a return, 95 of them with a full 12-month window) from 19 large, stable firms chosen for clean data. The graphs illustrate the method and prove the pipeline; they are not evidence about the effect, and they say nothing about the typical company. Each firm graph has six points; FY2016–FY2017 only build each firm's history.
 
 ### Look-ahead and timing
 
-- **Return window start.** The window starts at the end of the filing month. For 10 of 160 filings the 10-K was filed on the month's last trading day, so if it was filed after the close, the start price is from before the filing was public. *Planned fix:* start at the next month-end in that case and check the SEC acceptance time.
-- **Ranking within the fiscal year.** Firms are ranked against every firm in the same fiscal year, and filing dates in a year are up to about five weeks apart, so an early filer's bin depends on filings that came later. The paper sets cutoffs from an earlier distribution of scores (sources disagree on whether that is the prior month or the prior year; confirm against the paper before the full project). *Planned fix:* cutoffs from the previous year's scores.
+- **Return window start.** The window starts at the end of the filing month. For 8 of 114 filings the 10-K was filed on the month's last trading day, so if it was filed after the close, the start price is from before the filing was public. *Planned fix:* start at the next month-end in that case and check the SEC acceptance time.
+- **Ranking within the fiscal year.** Firms are ranked against every firm in the same fiscal year, and filing dates in a year are up to about five weeks apart, so an early filer's bin depends on filings that came later. The paper sets cutoffs from an earlier distribution of scores (sources disagree on whether that is the prior month or the prior year; confirm against the paper before the full project). *Fixed in the full sample:* `bin_cutoffs: prior_year` in `config_full.yaml` uses the previous filing year's cutoffs.
 
 ### The signal
 
@@ -287,13 +289,14 @@ The first three are the threats named in the proposal (`PROPOSAL.md`, §4), with
 ### Returns
 
 - **Spin-offs.** CRSP treats a spin-off as a distribution in `ret`, and the pipeline doesn't check it. Windows that may be affected include PFE (Viatris, 2020) and MRK (Organon, 2021). *Planned check:* compare those windows against CRSP distribution records.
-- **CRSP coverage.** The CRSP file ends 2024-12, so filings from 2025 on have no return window and FY2023 windows are partial. It also keeps only SHRCD 10/11 stocks priced at $1 or more, so American Tower (AMT) has no data after 2011 and is excluded from the sample (19 firms).
+- **CRSP coverage.** The CRSP file ends 2024-12, so filings from 2025 on have no return window and FY2023 windows are partial. It also keeps only SHRCD 10/11 stocks priced at $1 or more, so American Tower (AMT) is excluded (19 firms): our file has no rows after December 2011 under its PERMNO (86111) or its PERMCO (34770), so linking by PERMCO doesn't bring it back. It became a REIT in 2012, which CRSP normally codes outside SHRCD 10/11; that code hasn't been checked in `msenames` yet. The same filter leaves REITs generally out of the full sample.
+- **Most delisting returns are missing from our CRSP file.** Of 9,243 stocks whose rows end before December 2024, only 989 have a delisting code on their last row. Delisting months usually have no price, and rows with no price were dropped, so `ret_adj` loses the delisting return. Example: Silicon Valley Bank's last row is February 2023 at $288. The 19 pilot firms are unaffected. The full-sample code reads `data/crsp_delist.csv` (see `README_DATA.md`) and lists every exit it can't verify.
 - **Last window may be partial.** FY2025 filings come out around March 2026, so their 12-month window runs past the latest prices. Partial windows are shown hatched and left out of every statistic.
 
 ### Statistics
 
 - **Firm-years are not independent.** The pooled Welch test treats every firm-year as a separate observation, but firms in the same year share the market's return and each firm appears in several years, so a pooled test makes the confidence intervals too narrow. *Fixed:* B5 − B1 is now tested on the yearly basket differences (`basket_spread_test` in `t6_plot.py`, reported in `plot.json`). On CRSP data, with five full filing years (2019–2023): +10.8 pp, 95% CI −45 to +66, p = 0.62, against p = 0.35 for the pooled Welch test. With only five years the test has little power.
-- **Outliers drive the means.** A few large returns (NEM +192, META +150, INTC +123 pp) move the bin means; on medians B5 − B1 is about +2 pp, not +6.7.
+- **Outliers drive the means.** A few large returns (META +150, COP +71, AMZN +57 pp) move the bin means; on medians B5 − B1 is +3.2 pp, not +10.8.
 - **The basket chart is not an investable strategy.** It compounds 12-month holds as if they ran back to back, but they overlap or leave gaps, so it is illustrative only.
 - **Specification search.** We tried several alternatives (`specs_tried.md`). Some, such as Item 1A alone, show larger spreads than the headline. The headline stays as set in `config.yaml`; none of the specifications is significant at 5%.
 

@@ -152,6 +152,100 @@ def find_section(text: str, section: str, exhibit: bool = False) -> tuple[str, d
     return "\n".join(lines[i:end]).strip() + "\n", info
 
 
+# --------------------------------------------------------------------------- loose rules
+# Tried only when the rules above find nothing, so they can't change a filing the strict rules handle.
+# They ignore punctuation around Item numbers ("item 7:", "item 1(a).", "item 7-", "items 7 and 7a."),
+# and accept titles cut off by a line break and firms that rename the section.
+
+LOOSE_MAX_HEADING_WORDS = 25
+_ITEM_PREFIX = re.compile(r"^(?:part\s+i+v?\W+)?items?\s*(\d{1,2})\s*(?:\(?([a-d])\)?(?![a-z]))?[\s.:;,|*\-]*")
+_TAIL_PARTS = re.compile(r"\(?continued\)?$|(?<=\s)\d{1,3}$")
+_TAIL_CHARS = " \t.:;*-"
+
+
+def _strip_tail(t: str) -> str:
+    """Drop trailing punctuation, page numbers and "(continued)", one at a time. (As one nested regex this
+    took exponential time on a line with a long row of dots.)"""
+    while True:
+        short = _TAIL_PARTS.sub("", t.rstrip(_TAIL_CHARS)).rstrip(_TAIL_CHARS)
+        if short == t:
+            return t
+        t = short
+
+
+_LOOSE_START = {
+    "risk_factors": [
+        r"^item 1a\.(?: .*\brisks?\b.*)?$",
+        r"^(?:our |certain |principal |summary of )?risk factors?(?: (?:and|that|which|relating|related|affecting|associated)\b.*)?$",
+        r"^risk factors? summary$",
+        r"^(?:risks and uncertainties|factors that (?:may|could) affect (?:our )?(?:future )?(?:results|business).*)$",
+    ],
+    "mdna": [
+        r"^item 7\.(?: (?:and (?:item )?7a\.? )?(?:management|md&a|discussion|financial review).*)?$",
+        r"^(?:\w+ ){0,4}management'?s?'? (?:discussion|narrative)(?: (?:and|&) analysis)?(?: (?:of|-|\(md&a\)).*)?$",
+        r"^md&a$",
+        r"^(?:operating and )?financial review(?: and analysis)?$",
+    ],
+}
+_LOOSE_END = {k: v + extra for (k, v), extra in zip(_END.items(), (
+    [r"^item 1b\.", r"^management'?s?'? discussion\b"],
+    [r"^item 7a\.", r"^item 8\.", r"^reports? of independent registered\b", r"^consolidated statements? of (?:income|earnings|operations)$",
+     r"^index to (?:consolidated )?financial statements\b", r"^management'?s?'? (?:annual )?report on\b"],
+))}
+# Sentences and cross-references that mention a section, not its heading ("see item 1a. risk factors -
+# regulation for additional information").
+_NOT_HEADING = re.compile(r"for additional information|\b(?:see|refer to|discussed)\b|^in our\b|\band we\b|md&a - ")
+_LOOSE_START_RE = {k: [re.compile(p) for p in v] for k, v in _LOOSE_START.items()}
+_LOOSE_END_RE = {k: [re.compile(p) for p in v] for k, v in _LOOSE_END.items()}
+_LOOSE_ITEM_END_RE = {k: [re.compile(p) for p in v if p.startswith("^item")] for k, v in _LOOSE_END.items()}
+
+
+def _loosen(line: str) -> str:
+    """Heading text with one spelling of Item numbers ("item 7. ...") and no trailing punctuation,
+    page number or "(continued)"."""
+    t = _UNITS_NOTE.sub("", line.strip().strip('"*· '))
+    t = _ITEM_PREFIX.sub(lambda m: f"item {m.group(1)}{m.group(2) or ''}. ", t)
+    if re.fullmatch(r"item \d{1,2}[a-d]?\. ?", t):  # the number alone: its digits aren't a page number
+        return t.strip()
+    return _strip_tail(t)
+
+
+def find_section_loose(text: str, section: str) -> tuple[str, dict]:
+    """find_section with the loose rules: the longest span from a start heading to the next end heading."""
+    lines = text.split("\n")
+    heads = []
+    for i, ln in enumerate(lines):
+        if len(ln.split()) > LOOSE_MAX_HEADING_WORDS:
+            continue
+        t = _loosen(ln)
+        joined = re.fullmatch(r"item \d{1,2}[a-d]?\.", t) is not None and i + 1 < len(lines)
+        if joined and len(lines[i + 1].split()) <= LOOSE_MAX_HEADING_WORDS:
+            t = f"{t} {_loosen(lines[i + 1])}"
+        heads.append((i, t, joined))
+    best = None
+    for k, (i, head, joined) in enumerate(heads):
+        if not _matches(head, _LOOSE_START_RE[section]) or _NOT_HEADING.search(head):
+            continue
+        numbered = head.startswith("item ")
+        end = None
+        for ends in ([_LOOSE_ITEM_END_RE[section]] if numbered else []) + [_LOOSE_END_RE[section]]:
+            end = next((j for j, nxt, _ in heads[k + 1:] if not (joined and j == i + 1) and _matches(nxt, ends)), None)
+            if end is not None:
+                break
+        if end is None:  # no end heading anywhere: can't tell the section from the rest of the filing
+            continue
+        n_words = sum(len(ln.split()) for ln in lines[i + 1:end])
+        cand = (n_words >= MIN_SECTION_WORDS, numbered, n_words, i, end, head)
+        if best is None or cand > best:
+            best = cand
+    info = {"candidates": 0, "n_words": 0, "start_line": None, "end_line": None, "heading": None}
+    if best is None:
+        return "", info
+    ok, _, n_words, i, end, head = best
+    info.update(n_words=n_words, start_line=i + 1, end_line=end, heading=head)
+    return ("\n".join(lines[i:end]).strip() + "\n", info) if ok else ("", info)
+
+
 def extract_sections(main: str, exhibit: str | None, sections: list[str]) -> dict[str, tuple[str, dict]]:
     """Find each section in the 10-K document; if it is only a pointer there and the
     submission has an EX-13 annual report, look in the exhibit. info["source"] says which."""
@@ -163,6 +257,12 @@ def extract_sections(main: str, exhibit: str | None, sections: list[str]) -> dic
             ex_text, ex_info = find_section(exhibit, s, exhibit=True)
             if ex_text:
                 text, info = ex_text, {**ex_info, "source": "EX-13"}
+        if not text:
+            for source, doc in (("10-K (loose)", main), ("EX-13 (loose)", exhibit)):
+                got, got_info = find_section_loose(doc, s) if doc else ("", {})
+                if got:
+                    text, info = got, {**got_info, "source": source}
+                    break
         out[s] = (text, info)
     return out
 

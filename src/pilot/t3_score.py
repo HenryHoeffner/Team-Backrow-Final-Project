@@ -7,7 +7,7 @@ from collections import Counter
 
 import pandas as pd
 
-from pilot.t2_clean import tokenize
+from pilot.t2_clean import MAX_FIRMS_PRINTED, tokenize
 from pilot.t2_sections import load_scored_text
 from pilot.config import Config, write_report
 
@@ -68,7 +68,10 @@ def run_score(cfg: Config) -> pd.DataFrame:
 
     rows, gaps = [], []
     for firm in cfg.firms:
+        counts.clear()  # word counts of one firm at a time: thousands would not fit in memory
         for fy in years[1:]:
+            if cfg.point_in_time and (firm.ticker, fy) not in manifest.index:
+                continue  # the firm had no 10-K that year; firms enter and leave the universe
             cur, prev = words(firm.ticker, fy), words(firm.ticker, fy - 1)
             if cur is None or prev is None:
                 gaps.append(f"{firm.ticker} FY{fy}: missing {'current' if cur is None else 'prior-year'} "
@@ -100,8 +103,10 @@ def run_score(cfg: Config) -> pd.DataFrame:
                                 "lowest": lowest[["ticker", "fy", "cosine_sim", "jaccard_sim"]].to_dict("records")})
     print(f"\n[T3 check] similarity rows: {len(sim)} (expected {expected}); all scores in [0, 1]: {in_range}")
     print(f"Text scored: {' + '.join(cfg.sections)}")
-    print(sim.pivot(index="ticker", columns="fy", values="cosine_sim").round(4).to_string())
-    for sec in cfg.sections:
+    wide = len(cfg.firms) <= MAX_FIRMS_PRINTED
+    if wide:
+        print(sim.pivot(index="ticker", columns="fy", values="cosine_sim").round(4).to_string())
+    for sec in cfg.sections if wide else []:
         print(f"\ncosine, {sec} only:")
         print(sim.pivot(index="ticker", columns="fy", values=f"cosine_{sec}").round(4).to_string())
     print("\n[T3 check] three lowest-similarity filings (review these):")

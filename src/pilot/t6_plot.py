@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import math
+import random
 
 import matplotlib
 
@@ -198,6 +199,9 @@ def _spread_offsets(n: int, width: float = 0.27) -> np.ndarray:
     return np.array(out)
 
 
+MANY_POINTS = 500
+
+
 def plot_pooled(df: pd.DataFrame, out_path, bin_col: str = "bin", note: str = "", n_firms: int | None = None):
     """df: one row per firm-year with excess_return_pct and `bin_col`. Returns (summary, spread),
     where spread is the yearly basket test (basket_spread_test) shown in the headline."""
@@ -207,21 +211,26 @@ def plot_pooled(df: pd.DataFrame, out_path, bin_col: str = "bin", note: str = ""
     ax = fig.add_axes([0.085, 0.32, 0.88, 0.45])
     style_axes(ax)
     y = df["excess_return_pct"]
-    pad = (y.max() - y.min()) * 0.07
+    lo, hi = y.min(), y.max()
+    if len(df) > MANY_POINTS:  # a few extreme returns would flatten everything else
+        lo, hi = y.quantile(0.005), y.quantile(0.995)
+    n_off = int(((y < lo) | (y > hi)).sum())
+    pad = (hi - lo) * 0.07
     for b in range(1, 6):
         v = df.loc[df[bin_col] == b].sort_values("excess_return_pct")["excess_return_pct"].to_numpy(float)
         s = summ.loc[summ["bin"] == b].iloc[0]
         if s["n"] > 1:
             ax.add_patch(Rectangle((b - 0.34, s["ci_low"]), 0.68, s["ci_high"] - s["ci_low"],
                                    color=BIN_COLORS[b], alpha=0.16, lw=0, zorder=1))
-        ax.scatter(b + _spread_offsets(len(v)), v, s=15, color=BIN_COLORS[b], alpha=0.75, lw=0, zorder=2)
+        ax.scatter(b + _spread_offsets(len(v)), v, s=15, color=BIN_COLORS[b], alpha=0.75 if len(df) <= MANY_POINTS else 0.25, lw=0,
+                   zorder=2)
         if s["n"]:
             ax.plot([b - 0.34, b + 0.34], [s["mean"]] * 2, color=INK, lw=2.2, solid_capstyle="butt", zorder=4)
             ax.annotate(f"{_signed(s['mean'])}", (b + 0.36, s["mean"]), xytext=(2, 0), textcoords="offset points",
                         va="center", ha="left", fontsize=7.5, fontweight="bold", color=INK, zorder=5)
     ax.axhline(0, color=BASELINE, lw=1.3, zorder=3)
     ax.set_xlim(0.5, 5.7)
-    ax.set_ylim(y.min() - pad, y.max() + pad)
+    ax.set_ylim(lo - pad, hi + pad)
     ax.set_xticks([])
     ax.yaxis.set_major_formatter(FuncFormatter(_pp))
     tr = blended_transform_factory(ax.transData, ax.transAxes)
@@ -233,6 +242,8 @@ def plot_pooled(df: pd.DataFrame, out_path, bin_col: str = "bin", note: str = ""
         ax.annotate(f"{line}n = {int(s['n'])}  ·  {s['share_beat']:.0%} beat", (b, -0.14), xycoords=tr,
                     ha="center", va="top", fontsize=6.6, color=INK_2, annotation_clip=False, linespacing=1.35)
 
+    if n_off:
+        note = f"{note} {n_off} most extreme filings are off the scale but in every number.".strip()
     years = sorted(df["fy"].unique())
     firms = n_firms or df["ticker"].nunique()
     headline = ""
@@ -254,11 +265,12 @@ def plot_pooled(df: pd.DataFrame, out_path, bin_col: str = "bin", note: str = ""
 # --------------------------------------------------------------------------- 3. heatmap
 
 
-def plot_heatmap(df: pd.DataFrame, firms: list[dict], out_path, note: str = ""):
+def plot_heatmap(df: pd.DataFrame, firms: list[dict], out_path, note: str = "", title: str = "Every firm, every year"):
     """Rows = firms grouped by sector, columns = filing years. Cell = bin color + return vs S&P."""
     apply_theme()
     df = df[df["bin"].notna()].copy()
     df["year"] = pd.to_datetime(df["filing_date"]).dt.year
+    df = df.sort_values("filing_date").drop_duplicates(["ticker", "year"], keep="last")  # one cell per year
     years = sorted(df["year"].unique())
     order = sorted(firms, key=lambda f: (f["sector"], f["ticker"]))
     n_rows = len(order)
@@ -304,7 +316,7 @@ def plot_heatmap(df: pd.DataFrame, firms: list[dict], out_path, note: str = ""):
     partial_end = df.loc[df["partial"], "window_end"]
     star = (f"  * window still open, measured through {pd.Timestamp(partial_end.max()):%b %Y}; left out of the average."
             if len(partial_end) else "")
-    header(fig, "Every firm, every year",
+    header(fig, title,
            "Return minus the S&P 500 in the 12 months after each 10-K (pp), colored by change bin. Columns are filing years.",
            top_in=0.2)
     bin_scale(fig, 0.06, 0.55, partial=bool(len(partial_end)))
@@ -407,6 +419,21 @@ def plot_combined(baskets: pd.DataFrame, out_path, note: str = "", n_firms: int 
 # --------------------------------------------------------------------------- main step
 
 
+MAX_FIRM_CHARTS = 40
+N_SAMPLE_CHARTS = 12
+
+
+def chart_firms(firms: list[dict], binned: pd.DataFrame) -> list[dict]:
+    """Firms that get their own chart and heatmap row: all of them in the pilot; in the full sample a
+    fixed random dozen (seed 0) of those binned in every year, chosen without looking at returns."""
+    if len(firms) <= MAX_FIRM_CHARTS:
+        return firms
+    n = binned.groupby("ticker")["fy"].nunique()
+    pool = sorted(n[n == n.max()].index)
+    picked = set(random.Random(0).sample(pool, min(N_SAMPLE_CHARTS, len(pool))))
+    return [f for f in firms if f["ticker"] in picked]
+
+
 def run_plot(cfg: Config) -> list:
     from pilot.cli import CheckFailed
 
@@ -420,10 +447,15 @@ def run_plot(cfg: Config) -> list:
     df = ret.merge(sim[[c for c in cols if c in sim.columns]], on=["ticker", "fy"], how="inner",
                    validate="one_to_one")
     firms = [{"ticker": f.ticker, "name": f.name, "sector": f.sector} for f in cfg.firms]
+    binned = df[df["bin"].notna()]
+    charted = chart_firms(firms, binned)
+    n_firms = len(firms) if not cfg.point_in_time else binned["ticker"].nunique()
+    sample_words = (f"{n_firms} hand-picked firms" if not cfg.point_in_time
+                    else f"{n_firms} firms, the {cfg.universe_size} largest each year (point in time)")
     # The method (how change is scored and binned) is explained in the README, not on each chart.
     # Footnotes keep only the caveats a reader needs to read the chart correctly.
     paths, points = [], {}
-    for f in firms:
+    for f in charted:
         g = df[(df["ticker"] == f["ticker"]) & df["bin"].notna()]
         if g.empty:
             log.warning("no binned rows for %s; no figure", f["ticker"])
@@ -435,21 +467,26 @@ def run_plot(cfg: Config) -> list:
 
     pool = df[~df["partial"] & df["bin"].notna()].copy()
     years = sorted(pool["fy"].unique())
-    pooled_note = (f"Bin bands treat filings as independent (descriptive only). {len(cfg.firms)} hand-picked "
-                   "firms: illustrates the method, not a test of the Lazy Prices effect.")
-    summ, spread = plot_pooled(pool, p.figures / "pooled_by_bin.png", "bin", pooled_note, len(cfg.firms))
+    pooled_note = (f"Bin bands treat filings as independent (descriptive only). {sample_words}"
+                   + ("." if cfg.point_in_time else
+                      ": illustrates the method, not a test of the Lazy Prices effect."))
+    summ, spread = plot_pooled(pool, p.figures / "pooled_by_bin.png", "bin", pooled_note, n_firms)
     raw_summ, raw_spread = bin_summary(pool, "bin_raw"), basket_spread_test(pool, "bin_raw")
     welch, raw_welch = q5_minus_q1(pool, "bin"), q5_minus_q1(pool, "bin_raw")
     welch_note = "pooled Welch test on firm-years; treats them as independent, so the CI is too narrow"
     paths.append(p.figures / "pooled_by_bin.png")
 
-    paths.append(plot_heatmap(df, firms, p.figures / "all_firms_heatmap.png"))
+    paths.append(plot_heatmap(df[df["ticker"].isin([f["ticker"] for f in charted])], charted, p.figures / "all_firms_heatmap.png",
+                              **({} if len(charted) == len(firms) else {
+                                  "title": f"A random {len(charted)} firms",
+                                  "note": "Drawn (seed 0) from firms ranked in every year, so it leaves out firms that "
+                                          "enter or exit. Statistics use every firm."})))
 
     baskets = bin_baskets(df)
     baskets.to_csv(p.data / "bin_baskets.csv", index=False)
-    combined_note = (f"{len(cfg.firms)} hand-picked firms; full 12-month windows only. "
+    combined_note = (f"{sample_words}; full 12-month windows only. "
                      "Illustrates the method, not a test of a trading strategy.")
-    paths.append(plot_combined(baskets, p.figures / "all_firms_combined.png", combined_note, len(cfg.firms)))
+    paths.append(plot_combined(baskets, p.figures / "all_firms_combined.png", combined_note, n_firms))
 
     pd.concat([summ.assign(basis="bin"), raw_summ.assign(basis="bin_raw")]).to_csv(
         p.data / "pooled_by_bin.csv", index=False)
@@ -467,7 +504,7 @@ def run_plot(cfg: Config) -> list:
         "baskets_final_relative": {int(b): round(float(v), 4) for b, v in final.items()},
         "baskets_years": [int(baskets["year"].min()), int(baskets["year"].max())],
     })
-    n_expected = len(cfg.tickers) + 3
+    n_expected = len(charted) + 3
     print(f"\n[T6 check] figures written: {len(paths)} ({len(points)} firms + pooled + heatmap + combined); "
           f"points per firm: {points}")
     print(f"\n[T6] pooled return vs S&P 500 by bin (n = {len(pool)}):")

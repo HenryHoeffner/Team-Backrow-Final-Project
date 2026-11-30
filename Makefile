@@ -3,8 +3,9 @@
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 export PYTHONPATH := src
 PILOT := $(PYTHON) -m pilot
+FULL := $(PILOT) --config config_full.yaml
 
-.PHONY: setup hooks check-data download clean score bins returns plot coverage diffs snapshot all from-scores test app reset
+.PHONY: full-universe full full-tidy full-from-scores setup hooks check-data download clean score bins returns plot coverage diffs snapshot all from-scores test app reset
 
 setup:            ## create .venv and install dependencies
 	python3 -m venv .venv
@@ -49,6 +50,27 @@ snapshot:         ## copy the results the website needs into app_data/ (commit i
 all: download clean score returns plot coverage snapshot
 
 from-scores: bins returns plot coverage snapshot  ## T4-T7 from the committed data/ files and your CRSP files, no SEC download
+
+full-universe:    ## full sample, T0: point-in-time firm list (needs CRSP; builds data/cik_link.csv from SEC data)
+	$(FULL) link
+	$(FULL) universe
+
+full:             ## full sample, T1-T7 (about 2 hours; safe to stop and rerun, finished filings are kept)
+	$(FULL) download
+	$(FULL) clean
+	$(FULL) score
+	$(MAKE) full-from-scores
+
+full-tidy:        ## full sample: delete the full 10-Ks (about 25 GB), keep the scored sections
+	$(FULL) tidy
+
+full-from-scores: ## full sample, T4-T7
+	$(FULL) bins
+	$(FULL) returns
+	$(FULL) plot
+	$(FULL) coverage
+	$(PYTHON) -m pilot.dashboard config_full.yaml
+	$(PYTHON) -m pilot.full_results config_full.yaml
 
 test:
 	$(PYTHON) -m pytest -q

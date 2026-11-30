@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import logging
+import random
 import sys
 
 from pilot.config import load_config
@@ -10,6 +12,27 @@ from pilot.config import load_config
 
 class CheckFailed(RuntimeError):
     """A task's check did not pass for a reason other than a recorded data gap."""
+
+
+def _universe(cfg, args):
+    from pilot.universe import run_universe
+    run_universe(cfg)
+
+
+def _link(cfg, args):
+    from pilot.cik_link import run_link
+    run_link(cfg)
+
+
+def _tidy(cfg, args):
+    from pilot.tidy import run_tidy
+    run_tidy(cfg)
+
+
+def _need_firms(cfg):
+    if not cfg.firms:
+        raise SystemExit("no firms: run the `universe` step first, with data/cik_link.csv in place "
+                         "(see src/pilot/universe.py)")
 
 
 def _download(cfg, args):
@@ -63,8 +86,11 @@ def build_parser() -> argparse.ArgumentParser:
         description="Lazy Prices pilot: score year-over-year 10-K changes and plot next-year returns.",
     )
     p.add_argument("--config", help="path to config.yaml (default: project root)")
+    p.add_argument("--sample", type=int, metavar="N", help="full sample: a random N firms (seed 0), to test a run")
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging")
     sub = p.add_subparsers(dest="cmd", required=True, metavar="STEP")
+    sub.add_parser("link", help="T0: match CRSP companies to SEC CIKs from public data (full sample only)").set_defaults(fn=_link)
+    sub.add_parser("universe", help="T0: point-in-time firm list (full sample only)").set_defaults(fn=_universe)
     sub.add_parser("download", help="T1: download 10-Ks and write data/filings_manifest.csv").set_defaults(fn=_download)
     sub.add_parser("clean", help="T2: extract and clean the 10-K document text").set_defaults(fn=_clean)
     sub.add_parser("score", help="T3: cosine and Jaccard similarity vs. prior-year 10-K").set_defaults(fn=_score)
@@ -77,6 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--fy", type=int)
     d.add_argument("--lowest", type=int, help="do the N lowest-similarity filings instead")
     d.set_defaults(fn=_diff)
+    sub.add_parser("tidy", help="full sample: delete full 10-Ks, keep the scored sections").set_defaults(fn=_tidy)
     sub.add_parser("all", help="run T1..T7 in order").set_defaults(fn=_all)
     return p
 
@@ -88,6 +115,11 @@ def main(argv: list[str] | None = None) -> int:
         format="%(levelname)s %(name)s: %(message)s",
     )
     cfg = load_config(args.config)
+    if args.fn not in (_universe, _link):
+        _need_firms(cfg)
+        if args.sample and cfg.point_in_time:
+            picked = random.Random(0).sample(cfg.firms, min(args.sample, len(cfg.firms)))
+            cfg = dataclasses.replace(cfg, firms=sorted(picked, key=lambda f: f.ticker))
     try:
         args.fn(cfg, args)
     except CheckFailed as e:

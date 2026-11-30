@@ -3,6 +3,7 @@
 Every number here is computed from data/similarity.parquet and data/returns.parquet with
 the pipeline's own functions (src/pilot/dashboard.py), so it matches outputs/.
 """
+import json
 import math
 import sys
 from pathlib import Path
@@ -34,6 +35,8 @@ def signed(v: float, digits: int = 1) -> str:
     if v is None or (isinstance(v, float) and math.isnan(v)):
         return "n/a"
     s = f"{v:+.{digits}f}"
+    if float(s) == 0:
+        return f"{0:.{digits}f}"
     return s.replace("-", "−")
 
 
@@ -70,8 +73,31 @@ bin_col = basis
 summary, spread = pooled(df, bin_col)
 full = df[~df["partial"]]
 
-tab_intro, tab_method, tab_results, tab_explore = st.tabs(
-    ["Overview", "Methodology", "Results", "Explore a firm"])
+# The full sample is shown from committed aggregates (src/pilot/full_results.py): CRSP is licensed, so no
+# firm-level return of its firms is published. Without that file the app is the 19-firm pilot alone.
+full_path = cfg.paths.root / "app_data" / "full_results.json"
+big = json.loads(full_path.read_text()) if full_path.exists() else None
+big_view = big["by_basis"][bin_col] if big else None
+
+
+def verdict(t: dict) -> str:
+    """One sentence on a B5 - B1 test, whichever way it came out."""
+    if abs(t["diff"]) < 0.5:
+        return (f"B5 and B1 earned about the same (B5 − B1 = {signed(t['diff'])} pp a year). The 95% range runs from "
+                f"{signed(t['ci_low'])} to {signed(t['ci_high'])} pp (p = {t['p']:.2f}): **no sign of the effect**.")
+    way = ("the direction the paper predicts" if t["diff"] > 0 else "the opposite of what the paper predicts")
+    sure = ("statistically distinguishable from zero at 5%" if t["p"] < 0.05 else
+            "**not** statistically distinguishable from zero")
+    beat = "beat" if t["diff"] > 0 else "trailed"
+    return (f"B5 {beat} B1 by {abs(t['diff']):.1f} pp a year, {way}. The 95% range runs from {signed(t['ci_low'])} "
+            f"to {signed(t['ci_high'])} pp (p = {t['p']:.2f}), so it is {sure}.")
+
+
+names_of_tabs = ["Overview"] + (["Full sample"] if big else []) + [
+    "Methodology", "Results" if not big else "19-firm pilot", "Explore a firm"]
+tabs = dict(zip(names_of_tabs, st.tabs(names_of_tabs)))
+tab_intro, tab_method, tab_explore = tabs["Overview"], tabs["Methodology"], tabs["Explore a firm"]
+tab_results = tabs["19-firm pilot" if big else "Results"]
 
 # --------------------------------------------------------------------------- overview
 
@@ -82,8 +108,16 @@ with tab_intro:
         "Cohen, Malloy and Nguyen (2020) found that firms which rewrite a lot tend to "
         "underperform afterward, because investors don't read closely. We rebuild that test "
         "from raw SEC filings and ask whether it still shows up in recent years.")
+    if big:
+        t = big_view["test"]
+        b1, b2, b3 = st.columns(3)
+        b1.metric("Full sample: firms", f"{big['firms']:,}", "500 largest each year, point in time", delta_color="off")
+        b2.metric("Full sample: 10-Ks ranked", f"{big['full_windows']:,}",
+                  f"filed {big['filing_years'][0]}–{big['filing_years'][-1]}", delta_color="off")
+        b3.metric("Full sample: B5 − B1", f"{signed(t['diff'])} pp a year", f"p = {t['p']:.2f}", delta_color="off")
+        st.caption("Below: the 19-firm pilot we built the method on.")
     c1, c2, c3 = st.columns(3)
-    c1.metric("Firms", df["ticker"].nunique(), help="Hand-picked large firms, 10 sectors")
+    c1.metric("Firms", df["ticker"].nunique(), help=f"Hand-picked large firms, {df['sector'].nunique()} sectors")
     c2.metric("Filings ranked into bins", len(df), f"{len(full)} with a full 12-month window",
               delta_color="off")
     c3.metric("B5 − B1 (least minus most changed)", f"{signed(spread['diff'])} pp a year",
@@ -92,17 +126,87 @@ with tab_intro:
             "and MD&A changed, then firms are split into five bins: **B1 changed the most, B5 the "
             "least**. We then compare each stock with the S&P 500 over the next 12 months. "
             "If Lazy Prices holds, B5 beats B1.")
-    st.warning(f"**Bottom line so far:** B5 beat B1 by {signed(spread['diff'])} pp a year, the direction "
-               f"the paper predicts, but the 95% range runs from {signed(spread['ci_low'])} to "
-               f"{signed(spread['ci_high'])} pp (p = {spread['p']:.2f}). With 19 firms this could easily "
-               "be chance.")
+    if big:
+        st.warning(f"**Bottom line:** on {big['firms']:,} firms, {verdict(big_view['test'])} "
+                   f"The 19-firm pilot showed {signed(spread['diff'])} pp (p = {spread['p']:.2f}).")
+    else:
+        st.warning(f"**Bottom line so far:** {verdict(spread)} With {df['ticker'].nunique()} firms this could "
+                   "easily be chance.")
+
+# --------------------------------------------------------------------------- full sample
+
+if big:
+    with tabs["Full sample"]:
+        t = big_view["test"]
+        st.header("Do bigger rewrites lead to a weaker year?")
+        st.caption(f"{big['full_windows']:,} 10-Ks from {big['firms']:,} firms, filed {big['filing_years'][0]}–"
+                   f"{big['filing_years'][-1]}: return minus the S&P 500 in the next 12 months, by bin "
+                   f"({BASES[basis].lower()}). Dot = average of the {t['n_years']} filing years, each counted once; "
+                   "bar = 95% range.")
+        bb = pd.DataFrame(big_view["by_bin_yearly"]).assign(bin_label=lambda d: "B" + d["bin"].astype(str))
+        tips = [alt.Tooltip("bin_label:N", title="Bin"), alt.Tooltip("mean:Q", title="Average (pp)", format="+.1f"),
+                alt.Tooltip("n:Q", title="Filings"), alt.Tooltip("lowest_year:Q", title="Lowest year", format="+.1f"),
+                alt.Tooltip("highest_year:Q", title="Highest year", format="+.1f")]
+        bx = alt.X("bin_label:N", title="B1 = changed most  →  B5 = changed least", axis=alt.Axis(labelAngle=0))
+        rng = alt.Chart(bb).mark_rule(strokeWidth=9, opacity=0.35).encode(
+            x=bx, y=alt.Y("ci_low:Q", title="Return minus S&P 500 (pp)"), y2="ci_high:Q",
+            color=alt.Color("bin_label:N", scale=BIN_SCALE, legend=None), tooltip=tips)
+        pt = alt.Chart(bb).mark_circle(size=220, opacity=1).encode(
+            x=bx, y="mean:Q", color=alt.Color("bin_label:N", scale=BIN_SCALE, legend=None), tooltip=tips)
+        lab = alt.Chart(bb).mark_text(dx=24, fontWeight="bold").encode(x=bx, y="mean:Q", text=alt.Text("mean:Q", format="+.1f"))
+        base0 = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(color="#55534e").encode(y="y:Q")
+        st.altair_chart((base0 + rng + pt + lab).properties(height=360), width="stretch")
+        k1, k2, k3 = st.columns(3)
+        k1.metric("B5 − B1, full sample", f"{signed(t['diff'])} pp")
+        k2.metric("95% range, full sample", f"{signed(t['ci_low'])} to {signed(t['ci_high'])} pp")
+        k3.metric("p-value, full sample", f"{t['p']:.2f}")
+        st.caption(f"Tested on {t['n_years']} yearly B5 − B1 differences: "
+                   + ", ".join(f"{y['year']} {signed(y['diff'])}" for y in t["yearly"])
+                   + " pp. A bigger sample makes each year's number less noisy, but there are still only "
+                   f"{t['n_years']} years. The bars are wide because the whole market moves from year to year; the test "
+                   "compares B5 with B1 inside each year, which removes most of that.")
+
+        st.subheader("Each bin against the S&P 500")
+        fb = pd.DataFrame(big["baskets"]).assign(window_end=lambda d: pd.to_datetime(d["window_end"]),
+                                                 bin_label=lambda d: "B" + d["bin"].astype(str))
+        st.altair_chart((alt.Chart(fb).mark_line(point=True).encode(
+            x=alt.X("year:O", title="Filing year (held for the next 12 months)", axis=alt.Axis(labelAngle=0)),
+            y=alt.Y("ahead_pct:Q", title="Cumulative, ahead of S&P 500 (%)"),
+            color=alt.Color("bin_label:N", scale=BIN_SCALE, title="Bin"),
+            tooltip=[alt.Tooltip("bin_label:N", title="Bin"), alt.Tooltip("year:O", title="Filed"),
+                     alt.Tooltip("ahead_pct:Q", title="Ahead (%)", format="+.1f"), alt.Tooltip("n:Q", title="Firms")])
+            + base0).properties(height=320), width="stretch")
+        st.caption("Equal-weighted, bins vs the firm's own past. Illustrative: the 12-month holds overlap.")
+
+        st.subheader("Does the answer depend on our choices?")
+        rb = pd.DataFrame(big["robustness"])
+        st.dataframe(rb.assign(**{"95% range": [f"{signed(a)} to {signed(b)}" for a, b in zip(rb["ci_low"], rb["ci_high"])]})
+                     [["label", "n", "n_years", "diff", "95% range", "p", "median_diff"]].rename(columns={
+                         "label": "Change one thing", "n": "Filings", "n_years": "Years", "diff": "B5 − B1 (pp)",
+                         "median_diff": "On medians (pp)"}), hide_index=True, width="stretch", column_config={
+                             "B5 − B1 (pp)": st.column_config.NumberColumn(format="%+.1f"),
+                             "On medians (pp)": st.column_config.NumberColumn(format="%+.1f"),
+                             "p": st.column_config.NumberColumn(format="%.2f")})
+        st.caption("The headline rule was set before any full-sample result was computed (specs_tried.md, section 4). Every "
+                   "average is below the S&P 500 because bins are equal-weighted and the index is led by its biggest stocks.")
+        with st.expander("How the sample was built, and what it leaves out"):
+            st.markdown(
+                f"- **Point in time.** Each year's 500 largest companies by market value the December before, so firms "
+                f"that later failed or were bought are in: {big['exits']} left during their 12 months and are kept.\n"
+                f"- **Matched to SEC filings:** {big['matched_companies']} of {big['universe_companies']} companies, "
+                f"{big['match_rate_left']:.1%} of those that left and {big['match_rate_stayed']:.1%} of those that stayed.\n"
+                f"- **Text.** Both sections were found in {big['section_rate']:.0%} of {big['filings_downloaded']:,} 10-Ks.\n"
+                f"- **Weak spot.** Our CRSP file has no delisting return for {big['exits_unverified']} of those exits. Most "
+                "are buyouts; we assume 0% and show worse cases above.\n"
+                "- **Not covered.** REITs, foreign-incorporated firms, and banks that don't file with the SEC.\n"
+                "- **Why no firm list of returns?** CRSP data is licensed, so this page shows averages only.")
 
 # --------------------------------------------------------------------------- methodology
 
 with tab_method:
     st.header("Methodology")
     st.markdown("One command (`make all`) rebuilds every number on this site from the SEC's public "
-                "filings and free price data.")
+                "filings and CRSP prices.")
     steps = [
         ("1. Download", "Original 10-Ks for FY2015–FY2025 from SEC EDGAR; amendments dropped."),
         ("2. Clean", "Strip markup and number-heavy tables; cut out Item 1A (Risk Factors) and Item 7 (MD&A)."),
@@ -123,15 +227,19 @@ with tab_method:
             "- **Firm-relative change.** Some firms always rewrite a lot. `change = 1 − similarity`, "
             "divided by the firm's median change in its *earlier* years, ranks events instead of "
             "writing styles.\n"
-            "- **No look-ahead.** Returns start after the filing is public; a firm's history uses only "
-            "earlier years.\n"
+            "- **Little look-ahead.** Returns start at the end of the filing month and a firm's history uses only "
+            "earlier years. The pilot ranks within a fiscal year, so an early filer's bin depends on filings up to "
+            "five weeks later"
+            + ("; the full sample uses the previous year's cutoffs instead.\n" if big else ".\n") +
             "- **Excess return.** Firm minus the S&P 500 over the same window, in percentage points.\n"
             "- **One convention.** B1 is always the most changed, B5 the least.")
     with right:
         st.subheader("Threats to validity")
         st.markdown(
-            "- **Small, hand-picked sample.** 20 large firms that still exist today; results say "
-            "nothing about the typical company.\n"
+            (f"- **Pilot sample.** The pilot's {df['ticker'].nunique()} firms are hand-picked survivors; the full sample fixes "
+               "that.\n- **Few years.** CRSP ends in 2024, so there are only five yearly comparisons.\n" if big else
+               f"- **Small, hand-picked sample.** {df['ticker'].nunique()} large firms that still exist today; results "
+               "say nothing about the typical company.\n") +
             "- **Format breaks.** PFE moved its MD&A in 2020 and HON redesigned its 10-K; layout "
             "changes score as rewrites.\n"
             "- **Price data ends Dec 2024.** The CRSP monthly file stops there, so later filings have no return window.\n"
@@ -220,12 +328,65 @@ with tab_results:
 
 # --------------------------------------------------------------------------- explore
 
+def show_text_only(firm: pd.DataFrame, col: str) -> None:
+    """A full-sample firm: how much its 10-K changed each year and its bin. CRSP is licensed, so no returns."""
+    g = firm.assign(filing_year=firm["filing_date"].dt.year,
+                    bin_label=["B" + str(int(b)) if pd.notna(b) else "Not ranked" for b in firm[col]],
+                    link=["https://www.sec.gov/Archives/edgar/data/"
+                          f"{int(c)}/{a.replace('-', '')}/{a}-index.html" for c, a in zip(firm["filer_cik"], firm["accession"])])
+    top = g.loc[g["rel_change"].idxmax()]
+    a, b, c = st.columns(3)
+    a.metric("Years ranked", int((g["bin_label"] != "Not ranked").sum()))
+    b.metric("Years in B1 (most changed)", int((g["bin_label"] == "B1").sum()))
+    c.metric("Biggest rewrite", f"{top['rel_change']:.1f}x its usual", f"10-K filed {top['filing_year']}", delta_color="off")
+    scale = alt.Scale(domain=BIN_LABELS + ["Not ranked"], range=[BIN_COLORS[b] for b in range(1, 6)] + ["#d8d6d0"])
+    bars = alt.Chart(g).mark_bar(size=34).encode(
+        x=alt.X("filing_year:O", title="Filing year", axis=alt.Axis(labelAngle=0)),
+        y=alt.Y("rel_change:Q", title="Change vs the firm's usual (x)"),
+        color=alt.Color("bin_label:N", scale=scale, title="Bin"),
+        tooltip=[alt.Tooltip("filing_year:O", title="Filed"), alt.Tooltip("bin_label:N", title="Bin"),
+                 alt.Tooltip("rel_change:Q", title="Change vs usual (x)", format=".2f"),
+                 alt.Tooltip("cosine_sim:Q", title="Similarity", format=".4f")])
+    usual = alt.Chart(pd.DataFrame({"y": [1]})).mark_rule(color="#55534e", strokeDash=[4, 3]).encode(y="y:Q")
+    st.altair_chart((bars + usual).properties(height=340), width="stretch")
+    st.caption("Dashed line = the firm's usual change (its median in earlier years). \"Not ranked\" = scored, but the firm "
+               "wasn't among that year's 500 largest, or there were no earlier scores to set the cutoffs. A big bar is a "
+               "rewrite of wording or layout, not necessarily news. Returns aren't shown: CRSP data is licensed, so "
+               "firm-level returns are published only for the 19 pilot firms.")
+    st.dataframe(g[["filing_year", "bin_label", "rel_change", "cosine_sim", "n_words", "n_words_prev", "link"]].rename(
+        columns={"filing_year": "Filed", "bin_label": "Bin", "rel_change": "Change vs usual (x)",
+                 "cosine_sim": "Similarity", "n_words": "Words", "n_words_prev": "Words, prior year", "link": "10-K"}),
+        hide_index=True, width="stretch", column_config={
+            "Change vs usual (x)": st.column_config.NumberColumn(format="%.2f"),
+            "Similarity": st.column_config.NumberColumn(format="%.4f"),
+            "10-K": st.column_config.LinkColumn(display_text="Open on sec.gov")})
+
+
+@st.cache_data
+def load_filings(path: str, mtime: float) -> pd.DataFrame:
+    return pd.read_csv(path, dtype={"ticker": str, "cik": str, "filer_cik": str}, keep_default_na=False,
+                       na_values={"bin": [""], "bin_raw": [""], "rel_change": [""]}, parse_dates=["filing_date"])
+
+
 with tab_explore:
     st.header("Explore a firm")
     names = df.drop_duplicates("ticker").set_index("ticker")["name"].to_dict()
-    tickers = sorted(names)
-    ticker = st.selectbox("Firm", tickers, index=tickers.index("HON") if "HON" in tickers else 0,
-                          format_func=lambda t: f"{t} · {names[t]}")
+    bins_path = full_path.with_name("full_bins.csv")
+    more = load_filings(str(bins_path), bins_path.stat().st_mtime) if big and bins_path.exists() else None
+    labels = {t: f"{t} · {n}" + (" (pilot, with returns)" if more is not None else "") for t, n in names.items()}
+    if more is not None:
+        pilot_ciks = {f.cik for f in cfg.firms if f.ticker in names}  # e.g. GOOGL here is GOOG in the full sample
+        more = more[~more["cik"].isin(pilot_ciks)]
+        more = more[more.groupby("ticker")["bin"].transform("count") > 0]
+        labels |= {t: f"{t} · {n}" for t, n in more.drop_duplicates("ticker").set_index("ticker")["name"].items()}
+    tickers = sorted(labels)
+    ticker = st.selectbox("Firm (type a name or ticker)" if more is not None else "Firm", tickers,
+                          index=tickers.index("INTC") if "INTC" in tickers else 0, format_func=labels.get)
+    if ticker not in names:
+        show_text_only(more[more["ticker"] == ticker], "bin" if bin_col == "bin_relative" else "bin_raw")
+        st.download_button("Download all full-sample filings (CSV, no returns)", bins_path.read_bytes(),
+                           file_name="lazy_prices_full_sample.csv", mime="text/csv")
+        st.stop()
     f = df[df["ticker"] == ticker].copy()
     f["bin_label"] = "B" + f[bin_col].astype(str)
     f["window"] = np.where(f["partial"], "still open", "full 12 months")

@@ -24,7 +24,10 @@ from pathlib import Path
 
 MARKERS = ("crsp", "wrds")
 
-NEVER_TRACK = {"data/prices_monthly.csv", "data/prices_monthly.source.txt", "data/returns.parquet"}
+# Built from CRSP. Matched by name anywhere under data/, so a run with its own data folder
+# (data/full/) is covered too.
+NEVER_TRACK = {"prices_monthly.csv", "prices_monthly.source.txt", "returns.parquet", "universe.csv",
+               "cik_link.csv", "sp500_proxy.csv"}
 
 # Columns that exist only in CRSP extracts.
 CRSP_COLUMNS = {
@@ -69,7 +72,7 @@ def _columns(file: Path) -> list[str]:
 
 def problems_in(file: Path, rel: str) -> list[str]:
     found = []
-    if rel in NEVER_TRACK:
+    if rel.startswith("data/") and Path(rel).name in NEVER_TRACK:
         found.append(f"{rel}: built from CRSP; it must stay git-ignored")
     if any(m in Path(rel).name.lower() for m in MARKERS):
         found.append(f"{rel}: file name mentions CRSP/WRDS")
