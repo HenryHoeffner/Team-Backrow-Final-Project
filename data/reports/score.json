@@ -2,6 +2,8 @@
   "expected_rows": 190,
   "gaps": [],
   "in_range": true,
+  "lm_coverage_pct_median": 95.9266859098688,
+  "lm_dictionary": "Loughran-McDonald_MasterDictionary_1993-2025.csv",
   "lowest": [
     {
       "cosine_sim": 0.9774915563927338,

@@ -1,0 +1,30 @@
+# config_cohort2015.yaml: a fixed cohort, the 500 largest companies at the end of 2014, followed through 2024.
+# Rules: specs_tried.md section 7 (written before any cohort result). Run:
+#   make full-universe full FULL_CONFIG=config_cohort2015.yaml   (then make full-tidy FULL_CONFIG=...)
+# Differences from config_full.yaml: the companies are fixed at the start (cohort_year) instead of re-picked each
+# year, filing years 2015-2024 are covered instead of 2019-2023, and filings are ranked on plain cosine similarity
+# (bin_basis: raw) instead of change relative to the firm's own past.
+universe:
+  # 2014 only supplies the first bin cutoffs (bin_cutoffs: prior_year), so bins cover 2015-2024.
+  # Prices stop where CRSP does, December 2024 (no other price source): 2023 is the last filing year with full
+  # 12-month windows, so the test covers 2015-2023; 2024 filings are measured through Dec 2024 only (partial
+  # windows), shown on the charts but left out of the test.
+  filing_years: [2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024]
+  size: 500                    # the 500 largest by CRSP market cap ...
+  cohort_year: 2015            # ... at the December before 2015 (Dec 31, 2014); no later entrants
+data_dir: data/cohort2015      # git-ignored; the published full sample (data/full) and the pilot are untouched
+outputs_dir: outputs/cohort2015
+link_file: data/cohort2015/cik_link.csv
+publish_dir: app_data/cohort2015          # the dashboard shows these (aggregates and SEC-only data, no CRSP rows)
+filed_through: "2024-12-31"
+# FY2013 (filed 2014) sets the first cutoffs; with one year of history it needs FY2012's score, which needs FY2011.
+# No FY2010. FY2024 is listed for companies whose fiscal year ends early enough to file within 2024.
+fiscal_years: [2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024]
+sections: [risk_factors, mdna]
+bin_measure: cosine
+bin_basis: raw                 # plain cosine (changed Dec 1, 2026, after the results; specs_tried.md section 7)
+relative_min_history: 1        # used only by the firm-relative comparison row
+bin_cutoffs: prior_year
+return_window_months: 12
+unverified_exit_return: 0.0
+benchmark_ticker: SPY

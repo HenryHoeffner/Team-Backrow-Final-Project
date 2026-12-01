@@ -27,6 +27,12 @@ Both go in `data/`, are git-ignored, and are never committed.
 | `cik_link.csv` | `permno, cik`, optional `link_start, link_end` | Finding each firm's 10-Ks on EDGAR. Built from public SEC data by `make full-universe`; a WRDS link in the same format also works (the step won't overwrite it). Must be a historical link: a list of today's companies drops every firm that has left |
 | `crsp_delist.csv` | `permno, dlstdt, dlstcd, dlret` | Delisting returns the parquet lost. Without it, firms that leave are assumed to earn `unverified_exit_return` (0%), which understates losses of failed firms |
 
+A run with its own universe can keep its own link file (`link_file` in its config); the fixed 2014 cohort uses `data/cohort2015/cik_link.csv`.
+
+### Loughran-McDonald Master Dictionary (optional)
+
+`data/lm/Loughran-McDonald_MasterDictionary_1993-2025.csv`, from https://sraf.nd.edu/loughranmcdonald-master-dictionary/ (free for academic research; commercial use needs a license). `make lm-dictionary` downloads it; when Google Drive refuses ("Quota exceeded"), download it in a browser and save it there. It is git-ignored and `make check-data` blocks committing it, like the CRSP files. Only scores computed from it are committed.
+
 Queries to start from on WRDS (not tested from this repo; check the table names your subscription has):
 
 ```sql

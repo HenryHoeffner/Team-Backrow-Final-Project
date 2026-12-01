@@ -105,3 +105,94 @@ B5 − B1 is the difference of yearly averages, so it can differ from B5 mean �
 **How to read this.** The headline is +0.18 pp (p = 0.91): no sign of the effect among large US firms in 2019–2023. By filing year: 2019 −0.9, 2020 +3.9, 2021 +3.4, 2022 −4.4, 2023 −1.2. No row is significant at 5% (smallest p = 0.29). The pilot's +10.8 pp came mainly from 2023 (+83.1), where META returned 150 pp more than the S&P 500 in a four-firm basket; without 2023 the pilot's average is −7.3. The interval (about ±4 pp) is far tighter than the pilot's (−45 to +66) but rests on five years. Not tested: smaller firms, 10-Qs, beta or factor adjustment, and years before 2019.
 
 **One rerun after seeing results.** The first full run gave −0.04 pp (p = 0.98, 2,283 filings). Reading section boundaries afterward showed the loose heading rules had taken cross-references for headings in four sections (AIG FY2016 and FY2017, SOFI FY2020, WMT FY2014). Fixing the rule changed those four of 10,566 sections and nothing else, and gave the numbers above. The fix was made because the text was wrong, not because of the result, and it doesn't change the conclusion.
+
+## 6. Loughran-McDonald measures (rules written Nov 30, 2026, before any LM result)
+
+**Why.** Cohen, Malloy and Nguyen find the strongest signal in what firms *add*: changes that bring in negative, uncertain or litigious language, especially in Risk Factors. Our headline measures how much the text changed, not which way. Loughran and McDonald's word lists (Master Dictionary, SRAF, free for academic research) measure the direction. Code: `src/pilot/lm.py`; columns are added by T3 when the dictionary is in `data/lm/` (`make lm-dictionary`).
+
+**What was seen before these rules.** Everything in sections 1–5, and analyses of one-month returns whose code was reverted. None of that work is committed. No LM measure had been computed on our data.
+
+**Rules.**
+- **The headline doesn't change.** Cosine on Item 1A + Item 7, firm-relative, 12-month return minus the S&P 500, yearly B5 − B1 test.
+- **Exactly five LM rows are run and all are reported**, on the pilot first and then the full sample, with the same returns and test as the headline:
+  1. Cosine on dictionary words only (drops names and numbers), firm-relative. B1 = most changed.
+  2. **Primary LM row:** rise in the share of negative words from the prior year (`d_lm_negative`). B1 = largest rise.
+  3. Rise in uncertainty-word share (`d_lm_uncertainty`). B1 = largest rise.
+  4. Rise in litigious-word share (`d_lm_litigious`). B1 = largest rise.
+  5. Share of added words that are negative (`lm_negative_added_pct`). B1 = highest.
+- Rows 2–5 are already changes from the prior year, so they're ranked as they are (not against the firm's own past), within each fiscal year in the pilot and on the previous year's cutoffs in the full sample. They start in the same year as the headline (FY2018 in the pilot) so the rows compare the same filings.
+- **How to read them.** Five tests at 5% give about a one-in-four chance that at least one comes out "significant" by luck. None replaces the headline; a row that disagrees with the others is a lead to check, not a result.
+- **Words match by lowercase spelling.** LM words are uppercase and include no apostrophes; our tokenizer keeps forms like "company's", which then don't match. The share of words found in the dictionary is reported (`lm_coverage_pct`) so a matching problem shows up.
+
+### Pilot results (Nov 30, 2026)
+
+Dictionary: `Loughran-McDonald_MasterDictionary_1993-2025.csv` (86,553 words; 2,345 negative, 347 positive, 297 uncertainty, 903 litigious). 96% of the words in our sections are in the dictionary (median), so the word matching works. Rescoring left all 19 earlier columns of `similarity.parquet` unchanged. Same filings, returns and test as the headline (12-month return minus the S&P 500, yearly B5 − B1, FY2018–FY2022, 3–4 firms per basket). Source: `scripts/specs_tried.py`.
+
+| Specification | B1 mean | B5 mean | B5 − B1 (pp) | 95% CI | p |
+|---|---|---|---|---|---|
+| Headline (for reference) | −7.96 | +2.81 | +10.77 | −44.7 to +66.2 | 0.62 |
+| 1. Cosine on dictionary words only, firm-relative | −7.33 | −0.93 | +6.39 | −44.4 to +57.1 | 0.74 |
+| **2. Rise in negative-word share (primary)** | +2.15 | +1.85 | **−0.30** | −47.9 to +47.3 | **0.99** |
+| 3. Rise in uncertainty-word share | −0.84 | −1.39 | −0.55 | −42.6 to +41.5 | 0.97 |
+| 4. Rise in litigious-word share | −0.34 | −10.26 | −9.92 | −27.1 to +7.2 | 0.18 |
+| 5. Share of added words that are negative | +1.90 | −10.23 | −12.13 | −43.8 to +19.5 | 0.35 |
+
+None is significant. The primary row is flat. Rows 4 and 5 point the opposite way from the paper (the firms adding the most litigious or negative language did better), but with 19 firms they are noise; the full sample is the test.
+
+## 7. Fixed 2014 cohort, filing years 2015–2024 (rules written Nov 30, 2026, before any cohort result)
+
+Set in `config_cohort2015.yaml`; run with `make full-universe full FULL_CONFIG=config_cohort2015.yaml`. Its files go to `data/cohort2015/` and `outputs/cohort2015/`, so the published full sample (sections 4–5) and the pilot are untouched.
+
+| Choice | Rule | Why |
+|---|---|---|
+| Companies | The 500 largest by CRSP market cap (PERMCO, NYSE/AMEX/NASDAQ, SHRCD 10/11, price ≥ $1) at December 31, 2014. Followed in every filing year they still trade at the prior December month-end, including after they drop out of the 500 largest; firms that join the 500 largest later are not added | A fixed starting group, chosen with information available at the start. Firms that later fail or are bought stay in until they leave. A size-based stand-in for the S&P 500, not index membership |
+| Years | Filing years 2015–2023 tested (9 yearly observations); 2014 filings only set the first bin cutoffs. 2024 filings are scored and binned, and their returns are measured only through December 2024 (partial windows): shown on the charts, left out of the test | Prices stop where CRSP does, December 2024; no other price source is used. 2023 is the last filing year with full 12-month windows |
+| 10-Ks | Fiscal years 2011–2024, filed by December 31, 2024 | 2014's cutoffs need FY2013 scores; one year of history needs FY2012's score, which needs FY2011 |
+| Score and bins | Unchanged except history: cosine on Item 1A + Item 7, firm-relative, **one earlier year of history** (`relative_min_history: 1`), prior-year cutoffs | One year of history was chosen before this run (to avoid downloading FY2010). The published full sample uses two; with one it gave −0.06 pp (p = 0.97, section 5), which had been seen |
+| Returns and test | Unchanged: 12-month return minus the S&P 500, yearly B5 − B1 t-test; exits with no delisting return at 0%, with −30% and −100% as checks | Same as section 4 |
+| Reporting | Every row `pilot.full_results` produces: the headline, every robustness row (including two and three years of history, and leave-one-year-out), and the five Loughran-McDonald rows of section 6 | All results reported, whichever way they come out |
+
+**What was seen before these rules:** everything in sections 1–6, including the published full sample's results for 2019–2023 (this cohort overlaps those years, with different rules for picking companies) and the pilot's Loughran-McDonald rows.
+
+**Changes before any cohort result** (Nov 30, 2026):
+- The run first ended with 2023 filings. It was extended to filings through December 2024, with returns still ending at CRSP's last month. Continuing prices past December 2024 with Yahoo Finance was considered and dropped: CRSP only.
+- `pilot.full_results`: the robustness rows were fixed to filing years from 2019, the published sample's first test year. They now start at the config's first test year (2015 here, still 2019 for `config_full.yaml`), so every row covers the headline's years.
+- `pilot.t1_download`: the manifest now leaves out 10-Ks on disk filed after `filed_through`. A stopped run with a later end date had downloaded some 2025 filings.
+
+**After results:** any fix to the pipeline made after seeing cohort results (like the section-boundary fix in section 5) will be logged here with its reason and its effect.
+
+### Results (Dec 1, 2026)
+
+479 companies have ranked filings (498 of the 500 are linked to their SEC filings; EMC and Starwood, both bought in 2016, are not). 3,745 filings, filed 2015–2023, have full 12-month windows. The 393 filings from 2024 are measured only through December 2024 and stay out of the test. 96 stocks left the market during a window; 83 of those have no CRSP delisting return (0% assumed, checked at −30% and −100%). 16 filings came after the stock had stopped trading and have no return. Both sections were found in 97.1% of filings.
+
+| Test (12-month return minus the S&P 500, yearly B5 − B1) | B5 − B1 (pp) | 95% CI | p | B5 > B1 |
+|---|---|---|---|---|
+| **Headline:** firm-relative, one year of history, prior-year cutoffs, 2015–2023 | **−0.70** | −4.7 to +3.3 | **0.70** | 3 of 9 years |
+| Same filings, raw-similarity bins | +2.77 | −0.9 to +6.4 | 0.12 | 6 of 9 |
+| Headline bins, 2019–2023 only (published full sample: +0.18, p = 0.91) | −0.81 | −9.8 to +8.2 | 0.82 | |
+| Headline bins, 2015–2018 only | −0.56 | −3.2 to +2.1 | 0.55 | |
+| 2024 filings, windows through Dec 2024 (about 10 months; one year, filings as observations, Welch test; descriptive only) | +2.73 | | 0.50 | |
+
+Headline by filing year: 2015 −1.8, 2016 −0.4, 2017 +1.7, 2018 −1.8, 2019 −1.5, 2020 −11.1, 2021 +8.0, 2022 −3.3, 2023 +3.8.
+
+None of the 27 robustness rows has p below 0.10. The lowest are raw-similarity bins (+2.62, p = 0.13), Jaccard (−3.39, p = 0.15) and Item 1A only (−2.86, p = 0.19). The five Loughran-McDonald rows run from −3.65 to +0.39 (p 0.30–0.82). Every row is in `outputs/cohort2015/app_data/full_results.json`.
+
+**Fix after results:** robustness rows other than the history rows were using two years of history (the default in `pilot.full_results.rebin`) instead of the config's one, so each changed two things at once. This showed up as 3,699 filings in those rows against the headline's 3,745. The default now follows the config. Effect: within-year −0.71 → −0.78, Jaccard −2.59 → −3.39, Item 1A −2.91 → −2.86, Item 7 +1.12 → +1.33, LM cosine −1.15 → −0.92; no conclusion changes. The published full sample uses two years of history, so it is unaffected.
+
+**Change after results: headline switched to plain cosine** (Dec 1, 2026). After seeing the results above, the team made plain cosine similarity the headline (`bin_basis: raw` in `config_cohort2015.yaml`): each filing is ranked on its cosine similarity to the prior-year 10-K, using the prior-year cutoffs as before, with no comparison to the firm's own past. This is a choice made after seeing the numbers, so its p-value is not a clean test. The pre-registered firm-relative headline (−0.70 pp, p = 0.70) stays in the robustness table as its own row. Plain cosine ranks every scored filing, including firms with no earlier year, so the sample grows from 3,745 filings and 479 firms to 3,778 filings and 482 firms; on the same 3,745 filings it is +2.77 pp (p = 0.12).
+
+The robustness rows now vary plain cosine instead of firm-relative change (the history rows no longer apply and were dropped). The dashboard shows plain cosine only, for the pilot as well; the switch between bases was removed.
+
+| Test (2015–2023, yearly B5 − B1) | B5 − B1 (pp) | 95% CI | p |
+|---|---|---|---|
+| **Headline: plain cosine, prior-year cutoffs** | **+2.62** | −0.9 to +6.2 | **0.13** |
+| Ranked within each fiscal year | +3.52 | +0.7 to +6.4 | 0.02 |
+| Jaccard instead of cosine | +0.05 | −5.5 to +5.6 | 0.98 |
+| Item 1A only | +0.22 | −3.4 to +3.9 | 0.89 |
+| Item 7 only | +0.64 | −3.6 to +4.9 | 0.74 |
+| Firm-relative change (pre-registered headline) | −0.70 | −4.7 to +3.3 | 0.70 |
+| Returns capped at 1st/99th percentiles | +3.34 | −0.2 to +6.9 | 0.06 |
+| Unverified exits at −30% / −100% | +3.04 / +4.03 | | 0.09 / 0.05 |
+| LM cosine on dictionary words | +1.75 | −2.0 to +5.5 | 0.31 |
+
+Headline by filing year: 2015 +1.2, 2016 +5.3, 2017 +12.1, 2018 −2.4, 2019 +0.1, 2020 −0.9, 2021 +7.1, 2022 −1.5, 2023 +4.0 (6 of 9 years positive). Leaving out one year at a time gives +1.45 (without 2017) to +3.25 (without 2018), p 0.08–0.25. The within-year row reaches p = 0.02, but it is one of many rows looked at after the switch, so it is not evidence on its own.

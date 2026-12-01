@@ -3,9 +3,10 @@
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 export PYTHONPATH := src
 PILOT := $(PYTHON) -m pilot
-FULL := $(PILOT) --config config_full.yaml
+FULL_CONFIG ?= config_full.yaml   # e.g. make full FULL_CONFIG=config_cohort2015.yaml
+FULL := $(PILOT) --config $(FULL_CONFIG)
 
-.PHONY: full-universe full full-tidy full-from-scores setup hooks check-data download clean score bins returns plot coverage diffs snapshot all from-scores test app reset
+.PHONY: lm-dictionary full-universe full full-tidy full-from-scores setup hooks check-data download clean score bins returns plot coverage diffs snapshot all from-scores test app reset
 
 setup:            ## create .venv and install dependencies
 	python3 -m venv .venv
@@ -51,6 +52,9 @@ all: download clean score returns plot coverage snapshot
 
 from-scores: bins returns plot coverage snapshot  ## T4-T7 from the committed data/ files and your CRSP files, no SEC download
 
+lm-dictionary:    ## download the Loughran-McDonald Master Dictionary into data/lm/ (git-ignored; academic use)
+	$(PYTHON) -m pilot.lm
+
 full-universe:    ## full sample, T0: point-in-time firm list (needs CRSP; builds data/cik_link.csv from SEC data)
 	$(FULL) link
 	$(FULL) universe
@@ -69,8 +73,8 @@ full-from-scores: ## full sample, T4-T7
 	$(FULL) returns
 	$(FULL) plot
 	$(FULL) coverage
-	$(PYTHON) -m pilot.dashboard config_full.yaml
-	$(PYTHON) -m pilot.full_results config_full.yaml
+	$(PYTHON) -m pilot.dashboard $(FULL_CONFIG)
+	$(PYTHON) -m pilot.full_results $(FULL_CONFIG)
 
 test:
 	$(PYTHON) -m pytest -q

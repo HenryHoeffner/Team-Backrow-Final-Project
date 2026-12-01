@@ -42,6 +42,7 @@ class Paths:
     root: Path
     data_dir: str = "data"        # the full sample uses its own folders so it never
     outputs_dir: str = "outputs"  # overwrites the 19-firm pilot's files
+    link_file: str = "data/cik_link.csv"  # PERMNO -> CIK; a run with its own universe can keep its own
 
     @property
     def data(self) -> Path:
@@ -58,8 +59,8 @@ class Paths:
 
     @property
     def cik_link(self) -> Path:
-        """PERMNO -> SEC CIK (git-ignored); see src/pilot/universe.py."""
-        return self.shared / "cik_link.csv"
+        """PERMNO -> SEC CIK (git-ignored); see src/pilot/universe.py. `link_file` in the config."""
+        return self.root / self.link_file
 
     @property
     def crsp_delist(self) -> Path:
@@ -147,6 +148,8 @@ class Config:
     bin_cutoffs: str = "within_year"   # or "prior_year": cutoffs from the previous filing year's scores
     universe_years: list[int] = field(default_factory=list)  # filing years; empty = the firms listed in the config
     universe_size: int = 500
+    universe_cohort_year: int | None = None  # fixed cohort: the `universe_size` largest before this filing year, followed
+    publish_dir: str = "app_data"      # where pilot.full_results writes its committed aggregates
     filed_through: str | None = None   # ignore filings after this date (YYYY-MM-DD)
     unverified_exit_return: float = 0.0  # % return assumed when CRSP stops with no delisting record
     paths: Paths = field(default_factory=lambda: Paths(PROJECT_ROOT))
@@ -195,8 +198,8 @@ def load_config(path: Path | None = None, root: Path | None = None) -> Config:
     path = Path(path or os.environ.get("PILOT_CONFIG") or root / "config.yaml")
     raw = yaml.safe_load(path.read_text())
     measure = raw.get("bin_measure", "cosine")
-    if measure not in {"cosine", "jaccard"}:
-        raise ValueError(f"bin_measure must be cosine or jaccard, got {measure!r}")
+    if measure not in {"cosine", "jaccard", "lm_cosine"}:  # lm_cosine needs the LM dictionary (pilot.lm)
+        raise ValueError(f"bin_measure must be cosine, jaccard or lm_cosine, got {measure!r}")
     sections = [str(x) for x in raw.get("sections", ["risk_factors", "mdna"])]
     unknown = set(sections) - set(KNOWN_SECTIONS)
     if not sections or unknown:
@@ -211,7 +214,8 @@ def load_config(path: Path | None = None, root: Path | None = None) -> Config:
     if cutoffs not in {"within_year", "prior_year"}:
         raise ValueError(f"bin_cutoffs must be within_year or prior_year, got {cutoffs!r}")
     uni = raw.get("universe") or {}
-    paths = Paths(root, str(raw.get("data_dir", "data")), str(raw.get("outputs_dir", "outputs")))
+    paths = Paths(root, str(raw.get("data_dir", "data")), str(raw.get("outputs_dir", "outputs")),
+                  str(raw.get("link_file", "data/cik_link.csv")))
     if uni and paths.data_dir == "data":
         raise ValueError("a full-sample config must set its own data_dir, so it can't overwrite the pilot's files")
     if uni:
@@ -220,12 +224,17 @@ def load_config(path: Path | None = None, root: Path | None = None) -> Config:
         firms = [Firm(**{k: (tuple(str(a) for a in v) if k == "aliases" else str(v)) for k, v in f.items()})
                  for f in raw["firms"]]
     through = raw.get("filed_through")
+    cohort = int(uni["cohort_year"]) if uni and uni.get("cohort_year") else None
+    if cohort is not None and cohort not in [int(y) for y in uni.get("filing_years", [])]:
+        raise ValueError(f"universe.cohort_year {cohort} must be one of universe.filing_years")
     if uni and not through:
         raise ValueError("a full-sample config must set filed_through")
     return Config(
         bin_cutoffs=cutoffs,
         universe_years=sorted(int(y) for y in uni.get("filing_years", [])),
         universe_size=int(uni.get("size", 500)),
+        universe_cohort_year=cohort,
+        publish_dir=str(raw.get("publish_dir", "app_data")),
         filed_through=str(through) if through else None,
         unverified_exit_return=float(raw.get("unverified_exit_return", 0.0)),
         bin_basis=basis,

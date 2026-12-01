@@ -7,7 +7,8 @@ bin averages, test statistics and the coverage report, may be committed.
 This module checks every file git tracks (committed or staged) and reports:
   - a file that must never be tracked: the CRSP extracts and the price/return series built from
     them (data/prices_monthly.csv, data/prices_monthly.source.txt, data/returns.parquet);
-  - a data file whose name mentions CRSP or WRDS;
+  - a data file whose name mentions CRSP or WRDS, or a Loughran-McDonald source file (academic-use
+    license: the dictionary is downloaded with `make lm-dictionary`, not redistributed);
   - a parquet or CSV file with CRSP-only columns (permno, ret_adj, dlret, vwretd, ...) or
     price/return-series columns (adj_close, prc, ret).
 
@@ -22,7 +23,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-MARKERS = ("crsp", "wrds")
+MARKERS = ("crsp", "wrds", "loughran-mcdonald")
 
 # Built from CRSP. Matched by name anywhere under data/, so a run with its own data folder
 # (data/full/) is covered too.
@@ -75,7 +76,7 @@ def problems_in(file: Path, rel: str) -> list[str]:
     if rel.startswith("data/") and Path(rel).name in NEVER_TRACK:
         found.append(f"{rel}: built from CRSP; it must stay git-ignored")
     if any(m in Path(rel).name.lower() for m in MARKERS):
-        found.append(f"{rel}: file name mentions CRSP/WRDS")
+        found.append(f"{rel}: file name mentions CRSP/WRDS/Loughran-McDonald")
     if file.suffix.lower() in TABLE_SUFFIXES and file.exists():  # absent = staged for deletion
         try:
             cols = {c.lower() for c in _columns(file)}

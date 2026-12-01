@@ -25,6 +25,8 @@ def spec(measure: str, basis: str, min_history: int = 2, min_fy: int = 0) -> pd.
     s = BASE.copy()
     if basis == "raw":
         s, _ = assign_bins(s, measure)
+    elif basis == "raw_desc":  # a change score where higher = more changed toward bad news (B1)
+        s, _ = assign_bins(s, measure, descending=True)
     else:
         s = firm_relative_change(s, measure, min_history)
         s, _ = assign_bins(s, "rel_change", descending=True)
@@ -43,6 +45,16 @@ SPECS = [
     ("Item 1A (Risk Factors) only, firm-relative", "cosine_risk_factors", "firm_relative", 2),
     ("Item 7 (MD&A) only, firm-relative", "cosine_mdna", "firm_relative", 2),
 ]
+# Loughran-McDonald rows (specs_tried.md section 6, written before any LM result). They need the
+# dictionary in data/lm/ (make lm-dictionary) and a rerun of `make score`.
+if "lm_cosine_sim" in SIM.columns:
+    SPECS += [
+        ("LM: cosine on dictionary words only, firm-relative", "lm_cosine_sim", "firm_relative", 2),
+        ("LM: rise in negative-word share (B1 = largest rise)", "d_lm_negative", "raw_desc", 2, 2018),
+        ("LM: rise in uncertainty-word share (B1 = largest rise)", "d_lm_uncertainty", "raw_desc", 2, 2018),
+        ("LM: rise in litigious-word share (B1 = largest rise)", "d_lm_litigious", "raw_desc", 2, 2018),
+        ("LM: share of added words that are negative (B1 = highest)", "lm_negative_added_pct", "raw_desc", 2, 2018),
+    ]
 
 print("| Specification | Years | B1 n | B5 n | B1 mean | B5 mean | B5 − B1 (pp) | 95% CI (yearly baskets) "
       "| p (yearly baskets) | Welch p (descriptive) |")

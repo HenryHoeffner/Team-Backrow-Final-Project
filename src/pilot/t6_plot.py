@@ -451,6 +451,8 @@ def run_plot(cfg: Config) -> list:
     charted = chart_firms(firms, binned)
     n_firms = len(firms) if not cfg.point_in_time else binned["ticker"].nunique()
     sample_words = (f"{n_firms} hand-picked firms" if not cfg.point_in_time
+                    else f"{n_firms} firms, the {cfg.universe_size} largest at the end of {cfg.universe_cohort_year - 1}, "
+                         "followed (fixed cohort)" if cfg.universe_cohort_year
                     else f"{n_firms} firms, the {cfg.universe_size} largest each year (point in time)")
     # The method (how change is scored and binned) is explained in the README, not on each chart.
     # Footnotes keep only the caveats a reader needs to read the chart correctly.

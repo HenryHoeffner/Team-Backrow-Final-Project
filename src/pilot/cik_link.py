@@ -156,9 +156,10 @@ def run_link(cfg: Config) -> pd.DataFrame:
 
     p = cfg.paths
     if p.cik_link.exists() and not (p.reports / "link.json").exists():
-        raise SystemExit(f"{p.cik_link.name} already exists and wasn't built here (WRDS?); not overwriting it")
+        raise SystemExit(f"{p.cik_link} already exists and wasn't built by this config (WRDS, or another run's "
+                         "link_file?); not overwriting it")
     stocks = pd.read_parquet(p.crsp_stocks)
-    u = build_universe(stocks, cfg.universe_years, cfg.universe_size, _proxy_module(cfg))
+    u = build_universe(stocks, cfg.universe_years, cfg.universe_size, _proxy_module(cfg), cfg.universe_cohort_year)
     start, end = pd.Timestamp(cfg.filed_after), pd.Timestamp(cfg.filed_through)
     mine = stocks[stocks["permco"].isin(u["permco"]) & stocks["date"].between(start, end)]
     companies = (mine.dropna(subset=["comnam"]).groupby(["permco", "permno", "comnam", "ticker"], dropna=False)["date"]

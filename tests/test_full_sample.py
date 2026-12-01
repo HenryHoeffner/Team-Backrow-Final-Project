@@ -431,7 +431,7 @@ def test_loose_rules_only_run_when_strict_ones_fail_and_are_fast_on_dot_rows():
 @pytest.mark.skipif(not (PROJECT_ROOT / "app_data" / "full_results.json").exists(), reason="full sample not run")
 def test_published_full_results_agree_and_hold_no_firm_level_returns():
     res = json.loads((PROJECT_ROOT / "app_data" / "full_results.json").read_text())
-    head, test = res["robustness"][0], res["by_basis"]["bin_relative"]["test"]
+    head, test = res["robustness"][0], res["by_basis"][res.get("headline_basis", "bin_relative")]["test"]
     assert head["diff"] == pytest.approx(test["diff"]) and head["p"] == pytest.approx(test["p"])
     assert test["diff"] == pytest.approx(np.mean([y["diff"] for y in test["yearly"]]))
     for view in res["by_basis"].values():  # the chart's dots subtract to the test's number
@@ -443,27 +443,29 @@ def test_published_full_results_agree_and_hold_no_firm_level_returns():
     assert not [c for c in bins.columns if "return" in c or "perm" in c or "price" in c]
 
 
-@pytest.mark.skipif(not (PROJECT_ROOT / "app_data" / "full_results.json").exists(), reason="full sample not run")
-def test_dashboard_full_sample_tab_shows_the_published_numbers():
+COHORT = PROJECT_ROOT / "app_data" / "cohort2015"  # what the dashboard shows
+
+
+@pytest.mark.skipif(not (COHORT / "full_results.json").exists(), reason="cohort not published")
+def test_dashboard_cohort_tab_shows_the_published_numbers():
     from streamlit.testing.v1 import AppTest
     at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=60).run()
     assert not at.exception, at.exception
-    res = json.loads((PROJECT_ROOT / "app_data" / "full_results.json").read_text())
+    res = json.loads((COHORT / "full_results.json").read_text())
     shown = {m.label: m.value for m in at.metric}
-    assert shown["Full sample: 10-Ks ranked"] == f"{res['full_windows']:,}"
-    assert shown["p-value, full sample"] == f"{res['by_basis']['bin_relative']['test']['p']:.2f}"
+    assert shown["Fixed cohort: 10-Ks ranked"] == f"{res['full_windows']:,}"
+    assert shown["p-value, fixed cohort"] == f"{res['by_basis']['bin_raw']['test']['p']:.2f}"
 
 
-@pytest.mark.skipif(not (PROJECT_ROOT / "app_data" / "full_bins.csv").exists(), reason="full sample not run")
-def test_explore_shows_full_sample_firms_without_returns():
+@pytest.mark.skipif(not (COHORT / "full_bins.csv").exists(), reason="cohort not published")
+def test_explore_shows_cohort_firms_without_returns():
     from streamlit.testing.v1 import AppTest
     at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=60).run()
-    assert len(at.selectbox[0].options) > 500
+    assert len(at.selectbox[0].options) > 450
     at.selectbox[0].set_value("ANSS").run()
     assert not at.exception, at.exception
     labels = [m.label for m in at.metric]
     assert "Biggest rewrite" in labels and "Beat the S&P 500" not in labels
     assert not [c for d in at.dataframe for c in d.value.columns if c in ("Firm (%)", "vs S&P 500 (pp)")]
-    at.radio[0].set_value("bin_raw").run()
     at.selectbox[0].set_value("PFE").run()  # a pilot firm still shows its returns
     assert not at.exception and "Beat the S&P 500" in [m.label for m in at.metric]

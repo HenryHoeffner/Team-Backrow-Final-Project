@@ -2,7 +2,8 @@
 
     python -m pilot.full_results config_full.yaml
 
-Writes app_data/full_results.json and app_data/full_bins.csv, which are committed. CRSP is licensed and
+Writes full_results.json and full_bins.csv to the config's publish_dir (app_data/, committed, for the
+published full sample; another run, like the fixed cohort, writes to its own folder). CRSP is licensed and
 this repo is public, so no firm-level return is written: the JSON holds bin and basket averages, test
 statistics and counts, and the CSV holds only what comes from the SEC filings (names, scores and bins).
 """
@@ -23,13 +24,17 @@ MIN_BASKET = 10  # a smaller basket's average would say too much about single st
 
 
 def rebin(cfg: Config, sim: pd.DataFrame, measure="cosine_sim", basis="firm_relative", cutoffs="prior_year",
-          min_history=2) -> pd.DataFrame:
-    """ticker, fy, bin under one specification, with the pipeline's own functions."""
+          min_history: int | None = None) -> pd.DataFrame:
+    """ticker, fy, bin under one specification, with the pipeline's own functions. History defaults to the
+    config's, so a robustness row changes only what it names."""
+    min_history = cfg.relative_min_history if min_history is None else min_history
     s = sim.drop(columns=[c for c in ("rank", "bin", "bin_raw", "bin_relative", "change", "prior_median_change",
                                       "rel_change") if c in sim]).copy()
     col, desc = measure, False
     if basis == "firm_relative":
         s, col, desc = firm_relative_change(s, measure, min_history), "rel_change", True
+    elif basis == "raw_desc":  # a change score where higher = more changed toward bad news (B1)
+        desc = True
     year = pd.to_datetime(s["filing_date"]).dt.year
     s["_x"] = s[col].where(_member(cfg, s, year))
     got = assign_bins_prior_year(s, "_x", year, desc) if cutoffs == "prior_year" else assign_bins(s, "_x", desc)[0]
@@ -46,8 +51,11 @@ def _row(label: str, df: pd.DataFrame, value: str = "excess_return_pct") -> dict
 
 def robustness(cfg: Config, sim: pd.DataFrame, ret: pd.DataFrame) -> list[dict]:
     full = ret[~ret["partial"]]
+    # every row covers the headline's filing years: with prior-year cutoffs the first universe year only sets
+    # cutoffs (2018 -> tests from 2019 in config_full.yaml; 2014 -> from 2015 in the fixed cohort)
+    first = min(cfg.universe_years) + (1 if cfg.bin_cutoffs == "prior_year" else 0)
 
-    def joined(bins, r=full, years=range(2019, 2100)):
+    def joined(bins, r=full, years=range(first, 2100)):
         d = r.merge(bins, on=["ticker", "fy"], validate="one_to_one")
         return d[d["bin"].notna() & pd.to_datetime(d["filing_date"]).dt.year.isin(years)]
 
@@ -60,17 +68,26 @@ def robustness(cfg: Config, sim: pd.DataFrame, ret: pd.DataFrame) -> list[dict]:
         r["excess_return_pct"] = r["firm_return_pct"] - r["spy_return_pct"]
         return r
 
-    main = rebin(cfg, sim, cutoffs=cfg.bin_cutoffs, min_history=cfg.relative_min_history)
+    basis, relative = cfg.bin_basis, cfg.bin_basis == "firm_relative"
+    main = rebin(cfg, sim, basis=basis, cutoffs=cfg.bin_cutoffs)
     steady = sim[(sim["n_words"] / sim["n_words_prev"]).between(0.5, 2.0)][["ticker", "fy"]]
+    head = "vs own past" if relative else "plain similarity"
     rows = [
-        _row("Headline: cosine, Item 1A + 7, vs own past, prior-year cutoffs", joined(main)),
-        _row("Ranked within each fiscal year (as in the 19-firm pilot)", joined(rebin(cfg, sim, cutoffs="within_year"))),
-        _row("Raw similarity bins (every scored filing)", joined(rebin(cfg, sim, basis="raw"))),
-        _row("Jaccard instead of cosine", joined(rebin(cfg, sim, "jaccard_sim"))),
-        _row("Item 1A (Risk Factors) only", joined(rebin(cfg, sim, "cosine_risk_factors"))),
-        _row("Item 7 (MD&A) only", joined(rebin(cfg, sim, "cosine_mdna"))),
-        _row("One year of history instead of two", joined(rebin(cfg, sim, min_history=1))),
-        _row("Three years of history instead of two", joined(rebin(cfg, sim, min_history=3))),
+        _row(f"Headline: cosine, Item 1A + 7, {head}, prior-year cutoffs", joined(main)),
+        _row("Ranked within each fiscal year (as in the 19-firm pilot)",
+             joined(rebin(cfg, sim, basis=basis, cutoffs="within_year"))),
+        _row("Jaccard instead of cosine", joined(rebin(cfg, sim, "jaccard_sim", basis))),
+        _row("Item 1A (Risk Factors) only", joined(rebin(cfg, sim, "cosine_risk_factors", basis))),
+        _row("Item 7 (MD&A) only", joined(rebin(cfg, sim, "cosine_mdna", basis))),
+    ]
+    if relative:
+        rows += [_row("Raw similarity bins (every scored filing)", joined(rebin(cfg, sim, basis="raw")))]
+        rows += [_row(f"{k} earlier year(s) of history instead of {cfg.relative_min_history}",
+                      joined(rebin(cfg, sim, min_history=k))) for k in (1, 2, 3) if k != cfg.relative_min_history]
+    else:  # the rule written before the results, kept so the switch can be seen
+        rows += [_row("Change vs the firm's own past (the pre-registered headline)",
+                      joined(rebin(cfg, sim, cutoffs=cfg.bin_cutoffs)))]
+    rows += [
         _row("Leave out filings whose length halved or doubled", joined(main.merge(steady, on=["ticker", "fy"]))),
         _row("Returns capped at the 1st and 99th percentiles", (lambda d: d.assign(
             excess_return_pct=d["excess_return_pct"].clip(*d["excess_return_pct"].quantile([.01, .99]))))(joined(main))),
@@ -78,6 +95,14 @@ def robustness(cfg: Config, sim: pd.DataFrame, ret: pd.DataFrame) -> list[dict]:
         _row("Unverified exits earn -100% (worst case)", joined(main, with_exit(-100))),
         _row("Silicon Valley Bank's exit earns -100%", joined(main, with_exit(-100, {"SIVB"}))),
     ]
+    if "lm_cosine_sim" in sim:  # Loughran-McDonald rows, specs_tried.md section 6 (written before any LM result)
+        rows += [
+            _row("LM: cosine on dictionary words only", joined(rebin(cfg, sim, "lm_cosine_sim", basis))),
+            _row("LM: rise in negative-word share (B1 = largest rise)", joined(rebin(cfg, sim, "d_lm_negative", "raw_desc"))),
+            _row("LM: rise in uncertainty-word share", joined(rebin(cfg, sim, "d_lm_uncertainty", "raw_desc"))),
+            _row("LM: rise in litigious-word share", joined(rebin(cfg, sim, "d_lm_litigious", "raw_desc"))),
+            _row("LM: share of added words that are negative", joined(rebin(cfg, sim, "lm_negative_added_pct", "raw_desc"))),
+        ]
     years = sorted(pd.to_datetime(joined(main)["filing_date"]).dt.year.unique())
     rows += [_row(f"Leave out filing year {y}", joined(main, years=[k for k in years if k != y])) for y in years]
     return rows
@@ -100,7 +125,7 @@ def by_bin_yearly(full: pd.DataFrame, bin_col: str, value: str = "excess_return_
 
 def build(cfg: Config) -> dict:
     sim, ret = pd.read_parquet(cfg.paths.similarity), pd.read_parquet(cfg.paths.returns)
-    df = ret.merge(sim[["ticker", "fy", "bin", "bin_raw"]], on=["ticker", "fy"], validate="one_to_one")
+    df = ret.merge(sim[["ticker", "fy", "bin", "bin_raw", "bin_relative"]], on=["ticker", "fy"], validate="one_to_one")
     df = df[df["bin"].notna()]
     full = df[~df["partial"]]
     baskets = bin_baskets(df)
@@ -117,7 +142,8 @@ def build(cfg: Config) -> dict:
         "exits": len(rep.get("exits", [])), "exits_unverified": rep.get("exits_unverified"),
         "by_basis": {col: {"by_bin": bin_summary(full, b).to_dict("records"), "by_bin_yearly": by_bin_yearly(full, b),
                            "test": basket_spread_test(full, b)}
-                     for col, b in (("bin_relative", "bin"), ("bin_raw", "bin_raw"))},
+                     for col, b in (("bin_relative", "bin_relative"), ("bin_raw", "bin_raw"))},
+        "headline_basis": "bin_relative" if cfg.bin_basis == "firm_relative" else "bin_raw",
         "baskets": [{"bin": int(r.bin), "year": int(r.year), "n": int(r.n), "window_end": str(r.window_end.date()),
                      "ahead_pct": (r.relative - 1) * 100} for r in baskets.itertuples()],
         "robustness": robustness(cfg, sim, ret),
@@ -152,7 +178,7 @@ def main() -> None:
     if not cfg.point_in_time:
         raise SystemExit("this is for the full sample (config_full.yaml)")
     res = build(cfg)
-    out = cfg.paths.root / "app_data"
+    out = cfg.paths.root / cfg.publish_dir  # app_data/ for the published full sample
     out.mkdir(exist_ok=True)
     clean = json.loads(json.dumps(res, default=lambda o: o.item() if isinstance(o, np.generic) else str(o)))
     (out / "full_results.json").write_text(json.dumps(clean, indent=1) + "\n")

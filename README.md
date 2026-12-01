@@ -2,6 +2,10 @@
 
 **Full-sample result (Nov 30, 2026):** 592 firms, 2,282 10-Ks filed 2019–2023. B5 − B1 = +0.18 pp a year, 95% CI −4.1 to +4.5, p = 0.91: no sign of the effect. Rules and every specification are in [`specs_tried.md`](specs_tried.md) sections 4–5. Reproduce with `make full-universe` and `make full` (about 2 hours, about 25 GB of downloads that `make full-tidy` deletes afterward). The rest of this README describes the pilot.
 
+**Fixed 2014 cohort (run Nov 30, 2026; rules in [`specs_tried.md`](specs_tried.md) section 7):** the 500 largest companies at the end of 2014, followed through 2024 with no later entrants, testing filings from 2015–2023 (9 years). Filings are ranked on plain cosine similarity to the prior-year 10-K; the rule written before the results used change against the firm's own past and was switched after seeing them (logged in `specs_tried.md` section 7, where both results are shown). Prices stop where CRSP does (December 2024), so 2024 filings appear with partial windows and stay out of the test. Run with `make full-universe full FULL_CONFIG=config_cohort2015.yaml`; its files go to `data/cohort2015/` and `outputs/cohort2015/`, so the published full sample and the pilot are untouched.
+
+**Loughran-McDonald word lists:** `make lm-dictionary` downloads the Loughran-McDonald Master Dictionary into `data/lm/` (free for academic research; git-ignored, not redistributed). When it's there, the score step (T3) adds what kind of words each 10-K added: the share of negative, positive, uncertainty and litigious words, the change in each from the prior year, and the share of newly added words in each list (`src/pilot/lm.py`). The five measures tested, and their results, are in [`specs_tried.md`](specs_tried.md) section 6. The headline still uses cosine similarity.
+
 **Dashboard:** https://team-backrow-final-project-ghs5gtuwudvjks7fkjquxn.streamlit.app/  
 **Dashboard code:** [`app.py`](app.py) in this repo (Streamlit; reads the committed results in [`app_data/`](app_data/)). Run it locally with `make app`.
 
@@ -26,7 +30,7 @@ Each step reads the files the step before it wrote, so run them top to bottom. `
 
 ### Dashboard
 
-`make app` starts the Streamlit dashboard after `make all` has run. It has four tabs: **Overview** (question and headline result), **Methodology** (steps, key choices, threats to validity, coverage report), **Results** (bin averages with 95% CIs and the B5 − B1 test, basket returns over time) and **Explore a firm** (each filing's bin and return, the sentence diff where one exists, and a CSV download). A switch ranks bins by firm-relative change (the default) or raw similarity. The app computes every number with the pipeline's own functions (`src/pilot/dashboard.py` calls `t6_plot`), and `tests/test_dashboard.py` checks that its headline B5 − B1 equals the one the plot step saved in `data/reports/plot.json`.
+`make app` starts the Streamlit dashboard after `make all` has run. It has four tabs: **Overview** (question and headline result), **Methodology** (steps, key choices, threats to validity, coverage report), **Results** (bin averages with 95% CIs and the B5 − B1 test, basket returns over time) and **Explore a firm** (each filing's bin and return, the sentence diff where one exists, and a CSV download). The dashboard ranks bins on plain cosine similarity. The app computes every number with the pipeline's own functions (`src/pilot/dashboard.py` calls `t6_plot`), and `tests/test_dashboard.py` checks that its headline B5 − B1 equals the one the plot step saved in `data/reports/plot.json`.
 
 **Hosted version.** Most of `data/` is git-ignored (only the small inputs to steps 4–7 are committed), so the website reads a small committed snapshot instead: `make snapshot` (also the last step of `make all`) copies the firm-year table, `coverage.txt` and the plot step's saved statistics into `app_data/` (about 60 KB). After rerunning the pipeline, commit `app_data/` to update the site; `make test` fails if the snapshot no longer matches `data/`. The host installs the pinned packages in `requirements.txt`.
 
@@ -42,7 +46,7 @@ The pilot exists to prove the pipeline end to end: download filings, clean them,
 
 All PNGs are written to `outputs/figures/` at 200 dpi and share one look (`src/pilot/style.py`): an off-white surface, Avenir Next (falling back to Helvetica Neue, then DejaVu Sans), a header with a title, a one-line description and a headline stat, and a bin key.
 
-**Bin colors** are diverging, from warm (most changed) through neutral gray (typical) to blue (least changed). This avoids the red/green pair of the reference app, which red-green colorblind readers cannot separate. Every graphic also prints the `B1`–`B5` label, so the bin never depends on color alone. Adjacent bins were checked in OKLab under simulated protan, deutan and tritan vision; the closest pair is B2/B3 (delta E 7.3), which is why the labels are mandatory.
+**Bin colors** are diverging, from warm (most changed) through neutral gray (typical) to blue (least changed). It avoids a red/green pair, which red-green colorblind readers cannot separate. Every graphic also prints the `B1`–`B5` label, so the bin never depends on color alone. Adjacent bins were checked in OKLab under simulated protan, deutan and tritan vision; the closest pair is B2/B3 (delta E 7.3), which is why the labels are mandatory.
 
 | Bin | Meaning | Color |
 | --- | --- | --- |
@@ -133,6 +137,8 @@ Keep `fiscal_years` configurable. Extending the window backward later should be 
 **Similarity.** Cosine similarity of word-count vectors of the cleaned text of Item 1A and Item 7 combined, for the 10-K of year FY and the 10-K of FY-1. Range 0 to 1. Lower means more change.
 
 **Sections.** Item 1A and Item 7 are cut out of the cleaned 10-K by their headings (`t2_sections.py`). Firms lay out the 10-K differently: CAT and PFE use standard Item headings; JPM uses one for Item 1A and an MD&A page header for Item 7; INTC and MCD use their own order and give Item numbers only in a cross-reference index. A heading that carries its Item number runs to the next Item heading; a plain-name heading ("Risk factors") runs to the next section name. The table of contents is skipped because its entries are a line apart. A span under 1,000 words is a pointer, not the section. When Item 7 in the 10-K is only a pointer, the MD&A is taken from the EX-13 annual-report exhibit (PFE FY2015–2019, its "Financial Review"). A filing missing either section is not scored, and the gap is recorded.
+
+**Loughran-McDonald measures (optional).** With the Master Dictionary in `data/lm/`, T3 also writes, for Item 1A and Item 7 together: `lm_cosine_sim` (cosine on dictionary words only), `lm_coverage_pct` (share of words found in the dictionary), `lm_<list>_pct` (share of all words in the negative, positive, uncertainty or litigious list), `d_lm_<list>` (change from the prior year, in percentage points) and `lm_<list>_added_pct` (of the words the 10-K has more of than last year's, the share in the list). A word is in a list when its flag is a positive year; a negative year means it was later removed. Words are matched in lowercase; 96% of the pilot's words are in the dictionary.
 
 **Change and firm-relative change.** `change = 1 − cosine similarity`. A firm's `prior_median_change` for year FY is the median `change` over its scored years before FY; only earlier years are used, so the score never uses future data. `rel_change = change / prior_median_change`: 2.0 means the firm changed its 10-K twice as much as usual. It is blank until the firm has `relative_min_history` (default 2) earlier scored years. Why: with raw similarity, a firm whose 10-K always moves more (INTC) sits in B1 almost every year, so the bins rank companies, not events. On the pilot data INTC is B1 in 6 of 10 years on raw similarity and 1 of 8 on firm-relative change.
 
@@ -237,17 +243,15 @@ Not part of the pilot deliverable. This is the paper's main test, kept here for 
 
 With 19 firms this would be one long-short trade of four stocks a side a year and is for testing code only. Use Ken French monthly factors (market, size, value, momentum, profitability, investment; the liquidity factor is not in that library), Newey–West standard errors, and run 3- and 12-month holds.
 
-## Reference project and proposed changes
+## Design choices and proposed changes
 
-The main idea matches a public replication, a Streamlit app at `lazypricesreplication.streamlit.app`. We reuse none of its code or text; the first version of our per-firm graph followed its general look (market line in gray, firm line colored by bin), and we credit it. The current graphics differ on purpose: bars of return over the S&P 500 instead of a line next to a market line, a colorblind-safe warm-to-blue diverging palette instead of red-to-green, bin badges and headline stats, and three pooled views (bin dot plot, firm-by-year heatmap, bin baskets over time). That project covers S&P 500 firms from 1993 to 2024, uses Loughran–McDonald 10-K word-count files instead of downloading filings, and compares annual returns across five similarity bins. It labels bins in opposite directions in its method text and its chart legend, shows no significance test on the pages we have, and does not say whether its S&P 500 list is as of each date.
-
-This project differs by using raw filings from EDGAR (so word order and sections are available), a recent window, and, in the full project, a comparison with other published predictors (Open Asset Pricing).
+This project uses raw filings from EDGAR (so word order and sections are available), a recent window, and, in the full project, a comparison with other published predictors (Open Asset Pricing).
 
 | # | Proposed change | Why | In this README |
 | --- | --- | --- | --- |
-| 1 | One bin convention, B1 most changed | Avoids the reference's label confusion | Yes |
+| 1 | One bin convention, B1 most changed | Method text, charts and code all read bins the same way | Yes |
 | 2 | Monthly returns with factor alphas and t-statistics | Raw averages cannot separate the signal from market exposure | Later phase |
-| 3 | Compare post-2014 returns with in-sample and with other published predictors | The question the reference does not ask | Full project |
+| 3 | Compare post-2014 returns with in-sample and with other published predictors | Shows whether the effect outlasted publication and isn't a known predictor under another name | Full project |
 | 4 | Rank within each year before binning | Cosine scores sit very close to 1 | Yes (bin definition) |
 | 5 | Report uncertainty and word conclusions to match | Avoid claiming support without a test | Partly (pooled graph shows 95% CIs and a B5 − B1 p-value from yearly basket differences; factor test is later) |
 | 4b | Rank change relative to each firm's own history | Raw similarity mostly ranks firms by writing style | Yes (`bin_basis: firm_relative`) |
@@ -305,5 +309,4 @@ The first three are the threats named in the proposal (`PROPOSAL.md`, §4), with
 - Cohen, Malloy & Nguyen (2020), [Lazy Prices](https://www.nber.org/papers/w25084), *Journal of Finance* 75(3).
 - [sec-edgar-downloader documentation](https://sec-edgar-downloader.readthedocs.io/)
 - [SEC: Accessing EDGAR Data](https://www.sec.gov/edgar/searchedgar/accessing-edgar-data.htm)
-- Reference project: public Streamlit replication of Lazy Prices (`lazypricesreplication.streamlit.app`).
 - Chen & Zimmermann, [Open Source Cross-Sectional Asset Pricing](https://www.federalreserve.gov/econres/feds/open-source-cross-sectional-asset-pricing.htm) (full project).

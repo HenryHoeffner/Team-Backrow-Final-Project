@@ -299,6 +299,11 @@ def run_download(cfg: Config, fetch: bool = True) -> pd.DataFrame:
     m = m.sort_values("_filer", kind="stable").drop_duplicates("accession")  # one combined filing can be downloaded under two filers
     years = list(cfg.fiscal_years)
     m = m[m["fy"].between(years[0], years[-1])]
+    if cfg.filed_through:  # files on disk from a run that went later (they stay on disk, unused)
+        late = pd.to_datetime(m["filing_date"]) > pd.Timestamp(cfg.filed_through)
+        if late.any():
+            report["notes"].append(f"{int(late.sum())} 10-K(s) on disk filed after {cfg.filed_through} left out")
+            m = m[~late]
 
     dup = m[m.duplicated(["ticker", "fy"], keep=False)]
     if len(dup):

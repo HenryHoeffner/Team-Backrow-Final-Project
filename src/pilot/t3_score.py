@@ -10,12 +10,14 @@ import pandas as pd
 from pilot.t2_clean import MAX_FIRMS_PRINTED, tokenize
 from pilot.t2_sections import load_scored_text
 from pilot.config import Config, write_report
+from pilot.lm import find_dictionary, lm_columns, lm_features, load_dictionary
 
 log = logging.getLogger("pilot.t3_score")
 
 SIM_COLUMNS = ["ticker", "cik", "fy", "prev_fy", "filing_date", "cosine_sim", "jaccard_sim",
                "n_words", "n_words_prev"]
-# Per-section columns (cosine_<section>, n_words_<section>) follow for each configured section.
+# Per-section columns (cosine_<section>, n_words_<section>) follow for each configured section, then the
+# Loughran-McDonald columns (pilot.lm.lm_columns) when the dictionary is in data/lm/ (`make lm-dictionary`).
 
 
 def cosine_similarity(a: Counter, b: Counter) -> float:
@@ -51,6 +53,11 @@ def run_score(cfg: Config) -> pd.DataFrame:
     manifest = load_manifest(cfg).set_index(["ticker", "fy"])
     years = sorted(manifest.index.get_level_values("fy").unique())
     counts: dict[tuple[str, int], dict[str, Counter] | None] = {}
+    lm_path = find_dictionary(cfg)
+    lm = load_dictionary(lm_path) if lm_path else None
+    lm_tags = lm.tags() if lm else None
+    if lm is None:
+        log.info("no Loughran-McDonald dictionary in data/lm/ (make lm-dictionary): LM columns left out")
 
     def words(ticker: str, fy: int) -> dict[str, Counter] | None:
         """Word counts per configured section, plus "all" = the sections scored together."""
@@ -87,22 +94,31 @@ def run_score(cfg: Config) -> pd.DataFrame:
             for sec in cfg.sections:
                 row[f"cosine_{sec}"] = cosine_similarity(cur[sec], prev[sec])
                 row[f"n_words_{sec}"] = sum(cur[sec].values())
+            if lm is not None:
+                row.update(lm_features(cur["all"], prev["all"], lm, lm_tags))
             rows.append(row)
     sec_cols = [f"{k}_{s}" for s in cfg.sections for k in ("cosine", "n_words")]
-    sim = pd.DataFrame(rows, columns=SIM_COLUMNS + sec_cols)
+    sim = pd.DataFrame(rows, columns=SIM_COLUMNS + sec_cols + (lm_columns() if lm is not None else []))
     sim["filing_date"] = pd.to_datetime(sim["filing_date"])
     sim.to_parquet(p.similarity, index=False)
 
     # ---- check
     expected = len(cfg.firms) * (len(years) - 1)
-    score_cols = ["cosine_sim", "jaccard_sim"] + [f"cosine_{s}" for s in cfg.sections]
+    score_cols = ["cosine_sim", "jaccard_sim"] + [f"cosine_{s}" for s in cfg.sections] + (
+        ["lm_cosine_sim"] if lm is not None else [])
     in_range = bool(sim[score_cols].apply(lambda s: s.between(0, 1)).all().all())
     lowest = sim.nsmallest(3, "cosine_sim")
     write_report(cfg, "score", {"rows": len(sim), "expected_rows": expected, "gaps": gaps,
                                 "in_range": in_range, "sections": cfg.sections,
+                                "lm_dictionary": lm.source if lm is not None else None,
+                                "lm_coverage_pct_median": (float(sim["lm_coverage_pct"].median())
+                                                           if lm is not None and len(sim) else None),
                                 "lowest": lowest[["ticker", "fy", "cosine_sim", "jaccard_sim"]].to_dict("records")})
     print(f"\n[T3 check] similarity rows: {len(sim)} (expected {expected}); all scores in [0, 1]: {in_range}")
     print(f"Text scored: {' + '.join(cfg.sections)}")
+    if lm is not None:
+        print(f"Loughran-McDonald: {lm.source}; median share of words in the dictionary "
+              f"{sim['lm_coverage_pct'].median():.1f}%; median negative share {sim['lm_negative_pct'].median():.2f}%")
     wide = len(cfg.firms) <= MAX_FIRMS_PRINTED
     if wide:
         print(sim.pivot(index="ticker", columns="fy", values="cosine_sim").round(4).to_string())

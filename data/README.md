@@ -10,10 +10,10 @@ make test          # no skips
 
 | File | Written by | What it is | Pulled |
 |---|---|---|---|
-| `similarity.parquet` | T3 (`make score`), bin columns added by T4 | One row per firm-year (190): cosine and Jaccard similarity of Item 1A + Item 7 to the prior-year 10-K, per-section cosine and word counts | 10-Ks downloaded from SEC EDGAR and scored on 2026-11-11 |
+| `similarity.parquet` | T3 (`make score`), bin columns added by T4 | One row per firm-year (190): cosine and Jaccard similarity of Item 1A + Item 7 to the prior-year 10-K, per-section cosine and word counts, and the Loughran-McDonald measures (`src/pilot/lm.py`) | 10-Ks downloaded from SEC EDGAR on 2026-11-11; rescored on 2026-11-30 to add the Loughran-McDonald columns (the other columns are unchanged) |
 | `reports/download.json` | T1 | Filings found, amendments dropped, gaps | 2026-11-11 |
 | `reports/clean.json` | T2 | Clean-file and section word counts, sections taken from exhibits, outliers | 2026-11-11 |
-| `reports/score.json` | T3 | Rows scored, gaps, lowest-similarity filings | 2026-11-11 |
+| `reports/score.json` | T3 | Rows scored, gaps, lowest-similarity filings | 2026-11-30 |
 
 T7 (`make coverage`) reads the three reports, so the coverage report on a fresh clone matches the full run.
 

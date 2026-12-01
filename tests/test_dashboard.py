@@ -67,11 +67,10 @@ def test_app_runs_and_matches_pipeline_report():
     assert not at.exception, at.exception
     # The headline B5 - B1 must be the number the plot step saved, so the site traces to outputs.
     saved = json.loads((PROJECT_ROOT / "data" / "reports" / "plot.json").read_text())
-    diff = saved["pooled"]["bin"]["basket_spread_test"]["diff"]
+    diff = saved["pooled"]["bin_raw"]["basket_spread_test"]["diff"]  # the dashboard ranks on plain cosine
     shown = next(m.value for m in at.metric if m.label == "B5 − B1")
     assert shown == f"{diff:+.1f} pp".replace("-", "−")
-    # Switching the ranking and the firm must not break anything.
-    at.radio[0].set_value("bin_raw").run()
+    # Switching the firm must not break anything.
     at.selectbox[0].set_value("PFE").run()
     assert not at.exception, at.exception
 
@@ -106,5 +105,5 @@ def test_app_runs_from_snapshot_alone(tmp_path, monkeypatch):
     at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=60).run()
     assert not at.exception, at.exception
     saved = json.loads((tmp_path / SNAPSHOT_DIR / "plot.json").read_text())
-    diff = saved["pooled"]["bin"]["basket_spread_test"]["diff"]
+    diff = saved["pooled"]["bin_raw"]["basket_spread_test"]["diff"]
     assert next(m.value for m in at.metric if m.label == "B5 − B1") == f"{diff:+.1f} pp".replace("-", "−")

@@ -87,7 +87,15 @@ def _proxy_module(cfg: Config):
     return mod
 
 
-def build_universe(stocks: pd.DataFrame, years: list[int], n: int, proxy) -> pd.DataFrame:
+def build_universe(stocks: pd.DataFrame, years: list[int], n: int, proxy, cohort_year: int | None = None) -> pd.DataFrame:
+    """Company x filing year. Default: the n largest companies at each prior December month-end.
+    With cohort_year: a fixed cohort, the n largest at the December before cohort_year, followed in
+    every filing year they still trade (including after they drop out of the n largest, until they
+    leave); companies that grow into the n largest later are not added."""
+    if cohort_year is not None:
+        cohort = proxy.build(stocks, cohort_year, cohort_year, n)["permco"]
+        stocks = stocks[stocks["permco"].isin(set(cohort))]
+        n = len(cohort)  # every cohort member still trading, ranked by size
     u = proxy.build(stocks, min(years), max(years), n).rename(columns={"start_year": "filing_year"})
     u = u[u["filing_year"].isin(years)]
     sic = stocks[["permno", "date", "siccd"]].rename(columns={"date": "asof_date"})
@@ -108,7 +116,8 @@ def run_universe(cfg: Config) -> pd.DataFrame:
     p = cfg.paths
     if not p.crsp_stocks.exists():
         raise SystemExit(f"missing {p.crsp_stocks.name}; see README_DATA.md")
-    u = build_universe(pd.read_parquet(p.crsp_stocks), cfg.universe_years, cfg.universe_size, _proxy_module(cfg))
+    u = build_universe(pd.read_parquet(p.crsp_stocks), cfg.universe_years, cfg.universe_size, _proxy_module(cfg),
+                       cfg.universe_cohort_year)
 
     u["cik"], u["other_ciks"] = "", ""
     links = load_links(p.cik_link)
@@ -131,13 +140,19 @@ def run_universe(cfg: Config) -> pd.DataFrame:
     per_year = u.groupby("filing_year").size().to_dict()
     write_report(cfg, "universe", {
         "firms": len(firms), "firm_years": len(u), "per_filing_year": per_year, "size": cfg.universe_size,
+        "cohort_year": cfg.universe_cohort_year,
         "link_file": links is not None, "firms_without_cik": no_cik,
         "shared_ciks": shared[["ticker", "cik"]].to_dict("records"),
     })
     print(f"\n[T0 check] {len(firms)} companies, {len(u)} company-years; per filing year: {per_year}")
     print(f"[T0 check] companies without a CIK: {len(no_cik)}"
           + ("" if links is not None else f" (no {p.cik_link.name}; see src/pilot/universe.py)"))
-    if any(v != cfg.universe_size for v in per_year.values()) or u.duplicated(["ticker", "filing_year"]).any():
+    if cfg.universe_cohort_year is not None:  # the cohort year has exactly n; later years only cohort members
+        wrong_size = (per_year.get(cfg.universe_cohort_year) != cfg.universe_size
+                      or any(v > cfg.universe_size for v in per_year.values()))
+    else:
+        wrong_size = any(v != cfg.universe_size for v in per_year.values())
+    if wrong_size or u.duplicated(["ticker", "filing_year"]).any():
         raise CheckFailed("universe has the wrong size in some year, or a duplicate company")
     if len(shared):
         raise CheckFailed(f"two companies share a CIK, fix the link file: {shared['ticker'].tolist()}")
