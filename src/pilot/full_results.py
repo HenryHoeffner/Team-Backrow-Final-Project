@@ -3,9 +3,10 @@
     python -m pilot.full_results config_full.yaml
 
 Writes full_results.json and full_bins.csv to the config's publish_dir (app_data/, committed, for the
-published full sample; another run, like the fixed cohort, writes to its own folder). CRSP is licensed and
-this repo is public, so no firm-level return is written: the JSON holds bin and basket averages, test
-statistics and counts, and the CSV holds only what comes from the SEC filings (names, scores and bins).
+published full sample; another run, like the fixed cohort, writes to its own folder). The JSON holds bin and
+basket averages, test statistics and counts; full_bins.csv holds what comes from the SEC filings (names, scores
+and bins). For the fixed cohort, filing_returns.csv adds each filing's 12-month return against the S&P 500
+(results computed from CRSP, like the pilot's; the monthly CRSP series themselves are never written here).
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from pilot.t4_bins import _member, assign_bins, assign_bins_prior_year, firm_rel
 from pilot.t6_plot import basket_spread_test, bin_baskets, bin_summary, q5_minus_q1
 
 MIN_BASKET = 10  # a smaller basket's average would say too much about single stocks
+PUBLISHED = 2020  # Cohen, Malloy and Nguyen, "Lazy Prices", Journal of Finance 75(3), 2020
 
 
 def rebin(cfg: Config, sim: pd.DataFrame, measure="cosine_sim", basis="firm_relative", cutoffs="prior_year",
@@ -105,6 +107,11 @@ def robustness(cfg: Config, sim: pd.DataFrame, ret: pd.DataFrame) -> list[dict]:
         ]
     years = sorted(pd.to_datetime(joined(main)["filing_date"]).dt.year.unique())
     rows += [_row(f"Leave out filing year {y}", joined(main, years=[k for k in years if k != y])) for y in years]
+    # before and after the paper's publication (Journal of Finance, 2020), for the dashboard's conclusion
+    for label, part in (("before", [y for y in years if y < PUBLISHED]), ("from", [y for y in years if y >= PUBLISHED])):
+        if len(part) >= 2:
+            rows += [_row(f"Filing years {part[0]}–{part[-1]} ({label} the paper's {PUBLISHED} publication)",
+                          joined(main, years=part))]
     return rows
 
 
@@ -173,6 +180,22 @@ def filing_table(cfg: Config) -> pd.DataFrame:
     return out
 
 
+FILING_RETURNS = "filing_returns.csv"
+
+
+def filing_returns(cfg: Config) -> pd.DataFrame:
+    """One row per filing: its 12-month return, the S&P 500's over the same window and the difference, with
+    the firm's sector. These are results computed from CRSP (as the pilot's app_data/firm_years.csv are),
+    not the monthly price series; the team decided to publish them so every cohort firm can be charted."""
+    ret = pd.read_parquet(cfg.paths.returns)
+    sectors = pd.read_csv(cfg.paths.data / "universe.csv", dtype=str).drop_duplicates("ticker", keep="last")
+    out = ret.merge(sectors[["ticker", "sector"]], on="ticker", how="left", validate="many_to_one")
+    for c in ("firm_return_pct", "spy_return_pct", "excess_return_pct"):
+        out[c] = out[c].round(2)
+    return out[["ticker", "fy", "sector", "window_start", "window_end", "firm_return_pct", "spy_return_pct",
+                "excess_return_pct", "partial", "exit_status"]].sort_values(["ticker", "fy"])
+
+
 def main() -> None:
     cfg = load_config(sys.argv[1] if len(sys.argv) > 1 else "config_full.yaml")
     if not cfg.point_in_time:
@@ -183,6 +206,8 @@ def main() -> None:
     clean = json.loads(json.dumps(res, default=lambda o: o.item() if isinstance(o, np.generic) else str(o)))
     (out / "full_results.json").write_text(json.dumps(clean, indent=1) + "\n")
     filing_table(cfg).to_csv(out / "full_bins.csv", index=False)
+    if cfg.universe_cohort_year:  # the fixed cohort: each firm's 12-month results, for the dashboard's firm charts
+        filing_returns(cfg).to_csv(out / FILING_RETURNS, index=False)
     print(f"[full] {res['firms']} firms, {res['filings']} filings with bins, {res['full_windows']} full windows")
     for r in res["robustness"]:
         print(f"  {r['label']:<66} {r['diff']:+6.2f} pp  [{r['ci_low']:+.1f}, {r['ci_high']:+.1f}]  p={r['p']:.2f}  "

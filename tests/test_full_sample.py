@@ -457,15 +457,39 @@ def test_dashboard_cohort_tab_shows_the_published_numbers():
     assert shown["p-value, fixed cohort"] == f"{res['by_basis']['bin_raw']['test']['p']:.2f}"
 
 
-@pytest.mark.skipif(not (COHORT / "full_bins.csv").exists(), reason="cohort not published")
-def test_explore_shows_cohort_firms_without_returns():
+@pytest.mark.skipif(not (COHORT / "filing_returns.csv").exists(), reason="cohort not published")
+def test_explore_shows_cohort_firm_returns_on_the_hosted_site(tmp_path, monkeypatch):
+    """The hosted site has config.yaml and app_data/ only; every cohort firm still shows its returns."""
+    import shutil
     from streamlit.testing.v1 import AppTest
+    shutil.copy(PROJECT_ROOT / "config.yaml", tmp_path / "config.yaml")
+    shutil.copytree(PROJECT_ROOT / "app_data", tmp_path / "app_data")
+    monkeypatch.setenv("PILOT_ROOT", str(tmp_path))
     at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=60).run()
     assert len(at.selectbox[0].options) > 450
-    at.selectbox[0].set_value("ANSS").run()
+    for ticker in ("ANSS", "PFE"):  # a cohort firm and a pilot firm
+        at.selectbox[0].set_value(ticker).run()
+        assert not at.exception, at.exception
+        assert "Beat the S&P 500" in [m.label for m in at.metric]
+        assert [c for d in at.dataframe for c in d.value.columns if c == "vs S&P 500 (pp)"]
+
+
+@pytest.mark.skipif(not (COHORT / "filing_returns.csv").exists(), reason="cohort not published")
+def test_published_cohort_returns_are_results_not_price_series():
+    r = pd.read_csv(COHORT / "filing_returns.csv")
+    assert not r.duplicated(["ticker", "fy"]).any()
+    assert not [c for c in r.columns if "perm" in c or "price" in c or c in ("ret", "ret_adj", "prc")]
+    assert (r["excess_return_pct"] - (r["firm_return_pct"] - r["spy_return_pct"])).abs().max() < 0.02
+
+@pytest.mark.skipif(not (COHORT / "full_results.json").exists(), reason="cohort not published")
+def test_dashboard_conclusion_uses_the_published_numbers():
+    """The conclusion's numbers come from full_results.json, so the text can't drift from the data."""
+    from streamlit.testing.v1 import AppTest
+    at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=60).run()
     assert not at.exception, at.exception
-    labels = [m.label for m in at.metric]
-    assert "Biggest rewrite" in labels and "Beat the S&P 500" not in labels
-    assert not [c for d in at.dataframe for c in d.value.columns if c in ("Firm (%)", "vs S&P 500 (pp)")]
-    at.selectbox[0].set_value("PFE").run()  # a pilot firm still shows its returns
-    assert not at.exception and "Beat the S&P 500" in [m.label for m in at.metric]
+    res = json.loads((COHORT / "full_results.json").read_text())
+    t = res["by_basis"]["bin_raw"]["test"]
+    text = next(m.value for m in at.markdown if m.value.startswith("#### Conclusion"))
+    assert f"{abs(t['diff']):.1f} pp a year" in text and f"p = {t['p']:.2f};" in text
+    assert not [w for w in at.warning if "Conclusion" in w.value]  # plain text, not a yellow box
+    assert "The paper's long-short" in [m.label for m in at.metric]

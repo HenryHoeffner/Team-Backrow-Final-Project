@@ -72,8 +72,8 @@ BASIS_TEXT = "plain cosine similarity to the prior-year 10-K"
 summary, spread = pooled(df, bin_col)
 full = df[~df["partial"]]
 
-# The fixed cohort is shown from committed aggregates (src/pilot/full_results.py): CRSP is licensed, so no
-# firm-level return of its firms is published. Without that file the app is the 19-firm pilot alone.
+# The fixed cohort is shown from its published results (src/pilot/full_results.py): aggregates, SEC text measures
+# and each filing's 12-month return vs the S&P 500. Without them the app is the 19-firm pilot alone.
 full_path = cfg.paths.root / "app_data" / "cohort2015" / "full_results.json"  # fixed cohort (config_cohort2015.yaml)
 big = json.loads(full_path.read_text()) if full_path.exists() else None
 big_view = big["by_basis"]["bin_raw"] if big else None
@@ -90,6 +90,26 @@ def verdict(t: dict) -> str:
     beat = "beat" if t["diff"] > 0 else "trailed"
     return (f"B5 {beat} B1 by {abs(t['diff']):.1f} pp a year, {way}. The 95% range runs from {signed(t['ci_low'])} "
             f"to {signed(t['ci_high'])} pp (p = {t['p']:.2f}), so it is {sure}.")
+
+
+# Cohen, Malloy and Nguyen (2020): shorting "changers" and buying "non-changers" earns up to 188 basis points a
+# month in abnormal returns, "over 22% per year", on 10-Ks from 1995-2014.
+PAPER_ANNUAL_PCT, PAPER_YEARS = 22, "1995–2014"
+
+
+def conclusion(res: dict, t: dict) -> str:
+    """The project's conclusion as short bullets, with every number read from the published results."""
+    share = f"about 1/{round(PAPER_ANNUAL_PCT / t['diff'])}" if t["diff"] > 0 else "none"
+    way = "beat" if t["diff"] >= 0 else "trailed"
+    return (
+        "#### Conclusion: most of the Lazy Prices effect appears to be gone\n"
+        f"- **Our result.** Among the 500 largest firms, 10-Ks that changed least {way} those that changed most by "
+        f"**{abs(t['diff']):.1f} pp a year** ({res['filing_years'][0]}–{res['filing_years'][-1]}).\n"
+        f"- **Not statistically significant.** p = {t['p']:.2f}; the 95% range ({signed(t['ci_low'])} to "
+        f"{signed(t['ci_high'])} pp) includes zero.\n"
+        f"- **Much smaller than the paper.** That is {share} of the {PAPER_ANNUAL_PCT}% a year Cohen, Malloy and "
+        f"Nguyen found for {PAPER_YEARS}.\n"
+        "- **Likely reason.** Since the paper became known, investors appear to watch for changes in these sections.")
 
 
 names_of_tabs = ["Overview"] + (["Fixed cohort"] if big else []) + [
@@ -109,11 +129,14 @@ with tab_intro:
         "from raw SEC filings and ask whether it still shows up in recent years.")
     if big:
         t = big_view["test"]
-        b1, b2, b3 = st.columns(3)
+        b1, b2, b3, b4 = st.columns(4)
         b1.metric("Fixed cohort: firms", f"{big['firms']:,}", "the 500 largest at the end of 2014, followed", delta_color="off")
         b2.metric("Fixed cohort: 10-Ks ranked", f"{big['full_windows']:,}",
                   f"filed {big['filing_years'][0]}–{big['filing_years'][-1]}", delta_color="off")
         b3.metric("Fixed cohort: B5 − B1", f"{signed(t['diff'])} pp a year", f"p = {t['p']:.2f}", delta_color="off")
+        b4.metric("The paper's long-short", f"about {PAPER_ANNUAL_PCT}% a year", f"10-Ks from {PAPER_YEARS}",
+                  delta_color="off", help="Cohen, Malloy and Nguyen (2020): up to 188 basis points a month in "
+                  "abnormal returns. Their method differs from ours (monthly, factor-adjusted portfolios).")
         st.caption("Below: the 19-firm pilot we built the method on.")
     c1, c2, c3 = st.columns(3)
     c1.metric("Firms", df["ticker"].nunique(), help=f"Hand-picked large firms, {df['sector'].nunique()} sectors")
@@ -126,8 +149,8 @@ with tab_intro:
             "least**. We then compare each stock with the S&P 500 over the next 12 months. "
             "If Lazy Prices holds, B5 beats B1.")
     if big:
-        st.warning(f"**Bottom line:** on {big['firms']:,} firms, {verdict(big_view['test'])} "
-                   f"The 19-firm pilot showed {signed(spread['diff'])} pp (p = {spread['p']:.2f}).")
+        with st.container(border=True):
+            st.markdown(conclusion(big, big_view["test"]))
     else:
         st.warning(f"**Bottom line so far:** {verdict(spread)} With {df['ticker'].nunique()} firms this could "
                    "easily be chance.")
@@ -164,6 +187,8 @@ if big:
                    + " pp. A bigger sample makes each year's number less noisy, but there are still only "
                    f"{t['n_years']} years. The bars are wide because the whole market moves from year to year; the test "
                    "compares B5 with B1 inside each year, which removes most of that.")
+        with st.container(border=True):
+            st.markdown(conclusion(big, t))
 
         st.subheader("Each bin against the S&P 500")
         fb = pd.DataFrame(big["baskets"]).assign(window_end=lambda d: pd.to_datetime(d["window_end"]),
@@ -201,7 +226,7 @@ if big:
                 f"- **Weak spot.** Our CRSP file has no delisting return for {big['exits_unverified']} of those exits. Most "
                 "are buyouts; we assume 0% and show worse cases above.\n"
                 "- **Not covered.** REITs, foreign-incorporated firms, and banks that don't file with the SEC.\n"
-                "- **Why no firm list of returns?** CRSP data is licensed, so this page shows averages only.")
+                "- **Each firm's returns** are under Explore a firm.")
 
 # --------------------------------------------------------------------------- methodology
 
@@ -246,6 +271,10 @@ with tab_method:
             "changes score as rewrites.\n"
             "- **Price data ends Dec 2024.** The CRSP monthly file stops there, so later filings have no return window.\n"
             "- **Market-adjusted only.** No beta or factor adjustment yet.\n"
+            + (f"- **Comparing with the paper.** Its {PAPER_ANNUAL_PCT}% a year comes from monthly, factor-adjusted "
+               f"portfolios of all sizes of firm over {PAPER_YEARS}; ours is a 12-month return minus the S&P 500 for "
+               "the 500 largest firms. The gap points to a much smaller effect today, but it can't say how much is "
+               "post-publication decay and how much is the different sample and method.\n" if big else "") +
             "- **Open windows.** The latest filings' 12 months aren't over; they're left out of all averages.")
     coverage = coverage_text(cfg)
     if coverage:
@@ -331,7 +360,7 @@ with tab_results:
 # --------------------------------------------------------------------------- explore
 
 def show_text_only(firm: pd.DataFrame, col: str) -> None:
-    """A fixed-cohort firm: how much its 10-K changed each year and its bin. CRSP is licensed, so no returns."""
+    """A fixed-cohort firm with no 12-month return: how much its 10-K changed each year and its bin."""
     g = firm.assign(filing_year=firm["filing_date"].dt.year,
                     bin_label=["B" + str(int(b)) if pd.notna(b) else "Not ranked" for b in firm[col]],
                     link=["https://www.sec.gov/Archives/edgar/data/"
@@ -353,8 +382,8 @@ def show_text_only(firm: pd.DataFrame, col: str) -> None:
     st.altair_chart(bars.properties(height=340), width="stretch")
     st.caption("\"Not ranked\" = scored, but the firm "
                "had left the cohort, or there were no earlier scores to set the cutoffs. A big bar is a "
-               "rewrite of wording or layout, not necessarily news. Returns aren't shown: CRSP data is licensed, so "
-               "firm-level returns are published only for the 19 pilot firms.")
+               "rewrite of wording or layout, not necessarily news. No 12-month return could be measured for this "
+               "firm's ranked filings.")
     st.dataframe(g[["filing_year", "bin_label", "change", "cosine_sim", "n_words", "n_words_prev", "link"]].rename(
         columns={"filing_year": "Filed", "bin_label": "Bin", "change": "Change (1 − similarity)",
                  "cosine_sim": "Similarity", "n_words": "Words", "n_words_prev": "Words, prior year", "link": "10-K"}),
@@ -370,12 +399,31 @@ def load_filings(path: str, mtime: float) -> pd.DataFrame:
                        na_values={"bin": [""], "bin_raw": [""], "rel_change": [""]}, parse_dates=["filing_date"])
 
 
+@st.cache_data
+def load_cohort_returns(path: str, mtime: float) -> pd.DataFrame:
+    """Each cohort filing's 12-month return vs the S&P 500 (app_data/cohort2015/filing_returns.csv)."""
+    return pd.read_csv(path, dtype={"ticker": str, "sector": str}, keep_default_na=False, na_values={"sector": [""]},
+                       parse_dates=["window_start", "window_end"])
+
+
+def cohort_firm_with_returns(firm: pd.DataFrame, ret: pd.DataFrame) -> pd.DataFrame:
+    """A cohort firm's ranked filings with their returns, in the pilot table's columns."""
+    f = firm[firm["bin_raw"].notna()].merge(ret, on=["ticker", "fy"], how="inner")
+    f["bin_raw"] = f["bin_raw"].astype(int)
+    f["sector"] = f["sector"].fillna("—")
+    f["filing_year"] = f["filing_date"].dt.year
+    return f
+
+
 with tab_explore:
     st.header("Explore a firm")
+    ret_path = full_path.with_name("filing_returns.csv")
+    cohort_ret = load_cohort_returns(str(ret_path), ret_path.stat().st_mtime) if big and ret_path.exists() else None
     names = df.drop_duplicates("ticker").set_index("ticker")["name"].to_dict()
     bins_path = full_path.with_name("full_bins.csv")
     more = load_filings(str(bins_path), bins_path.stat().st_mtime) if big and bins_path.exists() else None
-    labels = {t: f"{t} · {n}" + (" (pilot, with returns)" if more is not None else "") for t, n in names.items()}
+    pilot_note = " (pilot)" if more is not None else ""
+    labels = {t: f"{t} · {n}" + pilot_note for t, n in names.items()}
     if more is not None:
         pilot_ciks = {f.cik for f in cfg.firms if f.ticker in names}  # e.g. GOOGL here is GOOG in the cohort
         more = more[~more["cik"].isin(pilot_ciks)]
@@ -384,12 +432,17 @@ with tab_explore:
     tickers = sorted(labels)
     ticker = st.selectbox("Firm (type a name or ticker)" if more is not None else "Firm", tickers,
                           index=tickers.index("INTC") if "INTC" in tickers else 0, format_func=labels.get)
+    f = None
     if ticker not in names:
-        show_text_only(more[more["ticker"] == ticker], "bin_raw")
-        st.download_button("Download all fixed-cohort filings (CSV, no returns)", bins_path.read_bytes(),
-                           file_name="lazy_prices_fixed_cohort.csv", mime="text/csv")
-        st.stop()
-    f = df[df["ticker"] == ticker].copy()
+        firm = more[more["ticker"] == ticker]
+        f = cohort_firm_with_returns(firm, cohort_ret) if cohort_ret is not None else None
+        if f is None or f.empty:
+            show_text_only(firm, "bin_raw")
+            st.download_button("Download all fixed-cohort filings (CSV, no returns)", bins_path.read_bytes(),
+                               file_name="lazy_prices_fixed_cohort.csv", mime="text/csv")
+            st.stop()
+    else:
+        f = df[df["ticker"] == ticker].copy()
     f["bin_label"] = "B" + f[bin_col].astype(str)
     f["window"] = np.where(f["partial"], "still open", "full 12 months")
     f_full = f[~f["partial"]]
